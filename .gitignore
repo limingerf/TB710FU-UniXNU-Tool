@@ -18,3 +18,21 @@ uefi-build/*.img
 *.tmp
 root_image/*.zst
 root_image/*.img
+
+# Per-machine and generated assets
+firmware/
+private/
+*.img
+*.pem
+*.bin
+*.EFI
+*.fd
+*.zst
+.work/
+qa-local/
+.venv/
+*.spec
+build/
+macOS/*.zip
+*.apfs
+runtime/

@@ -1,135 +1,209 @@
-"""Package TB710FU-UniXNU-27.3-bf0838d-AllInOne-NoRoot.zip (without 12.4 GB root image)."""
+"""Build and smoke-test the Windows x64 portable ZIP from an explicit list of inputs."""
+import argparse
+from hashlib import sha256
+import io
+import json
+import os
 from pathlib import Path
-import hashlib, os, subprocess, tempfile, zipfile
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+import bootchain
+import firmware
+import companion
+import release
+from layout import MIB, digest, require
+from personalize import PIN, template
 
 BASE = Path(__file__).resolve().parent
-LABEL = 'TB710FU-UniXNU-27.3-bf0838d-AllInOne-8G12G-NoRoot'
-OUT = BASE / 'dist' / (LABEL + '.zip')
+LABEL = 'TB710FU-ESP-Toolbox-1.0-Windows-x64'
+CMD = '启动TB710FU工具箱.cmd'
+FILES = (
+    'bootchain.py','companion.py','release.py','desktop.py','espfs.py','firmware.py','gpt.py','hardware_profile.py',
+    'fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','transport.py','workflow.py',
+    'template.json','README.md','VALIDATION.md',CMD,
+    'uefi/__init__.py','uefi/boot_profile.py','uefi/check_profile.py','uefi/ram_profile.py',
+    'uefi/prepare_esp.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
+    'bin/windows/adb.exe','bin/windows/fastboot.exe','bin/windows/AdbWinApi.dll','bin/windows/AdbWinUsbApi.dll',
+    'bin/windows/libwinpthread-1.dll','bin/windows/NOTICE.txt',
+    'tools/avbtool.py','tools/libzstd.dll','tools/zstd.LICENSE','tools/openssl.LICENSE',
+    'tools/openssl/openssl.exe','tools/openssl/libcrypto-3-x64.dll','tools/openssl/libssl-3-x64.dll',
+    'tools/openssl/libwinpthread-1.dll',
+)
+START = """TB710FU 双系统工具箱 1.0   ·   Windows x64
 
-README = """TB710FU UniXNU 27.3 (bf0838d) | Windows x64 一体化工具箱 (8G/12G 双版本 + 自动屏蔽核适配)
-
-【内置固件与硬件自适应】
-- 内核/驱动模板：bf0838d（8G/12G 共用同一内核，自动读取设备 FDT 识别 6 核 MPIDR 并原位修补 ADT，
-  同时按所选 8G/12G 内存版本自动切换 ADT 内存窗口与 DarwinBoot 启动参数）
-- UEFI（unixnu-tb710uefi@d4a545c 48 行安全内存表基线，32 MiB 16K DarwinBoot + LZMA 直启）：
-  * 8G 版本：uefi-build/boot-8g.img（Bank 0 安全布局 + Bank 1 8G 窗口，实测稳定）
-  * 12G 版本：uefi-build/boot-12g.img（与 8G 同款 Bank 0 安全布局 + Bank 1 12G 窗口，配合 outside-bs=0 outside-splash-tail=0 实测 10.76 GiB 可用）
-
-【根镜像放置位置】
-- 本包不含 12.4 GB 根卷，请将原 RC1 中的 unixnu_minimal.apfs.zst（或未压缩 .img）
-  放入本目录下的 root_image 文件夹即可（无需重新下载/上传根卷）。
-
-【使用方法】
-1. 解压到不含特殊字符的本地目录，平板进入 A 槽 TWRP 并连接 USB。
-2. 双击「启动TB710FU工具箱.cmd」，按菜单编号选择：
-   1) 全新安装 macOS：支持新建或重新划分 unixnu 分区 + 256 MiB 分块刷入根卷（支持断链自动重试与断点续刷，不再卡死在 30%）。
-   2) 仅调整 / 创建 unixnu 分区（保留 Android 或清空重建）。
-   3) 独立更新 UEFI (boot_b + 自动重签 vbmeta_b，保留 macOS 数据，不限制原机固件哈希)。
-   4) 独立更新内核/驱动 vendor_boot_b（自动继承原机 Data 种子与序列号，保留 macOS 数据）。
-   5) 同时更新 UEFI + vendor_boot_b（保留 macOS 数据）。
-   6) 刷入自定义 boot.img / vendor_boot.img。
-   7) 只读检查设备与分区状态。
-
-【注意事项】
-- 仅适用于已解锁、已有 A 槽 TWRP 的 Lenovo TB710FU。
-- 所有写操作前均会自动备份到 backups 目录（请勿分享备份目录）。
-- 启动脚本已内置 Python 路径自动探测，可绕过系统 PATH 异常导致的无法启动问题。
+完整解压后双击「启动TB710FU工具箱.cmd」。只看容量可选择「读取 GPT 备份」。
+安装和分区需本机 A 槽 TWRP。已有双系统另支持 Bootloader Fastboot 单独更新 ESP。
+新装会初始化 macOS。选择「清空并重建 Android」会清空照片、应用和内部存储。
+首次安装将自动匹配本机 AVB 委派与预签名记录。原厂公钥需另备匹配签名，包内没有私钥。
+已有单槽 ESP 如要保留自定义菜单，请选择「更新 macOS 内核」。先做只读预检。
+根镜像另放 root_image，使用方法和中断恢复步骤见 README.md。
 """
-
-ROOT_FOLDER_HINT = """请将根镜像文件（例如 unixnu_minimal.apfs.zst，约 12.4 GB）放到本文件夹中。
-工具在执行「全新安装 macOS」时会自动识别本目录内的 .apfs.zst / .zst / .img 根镜像文件。
+HINT = """将原版 27.3 的 unixnu_minimal.apfs.zst、userdata-root.img 等文件放在这里。
+也可以在安装页直接选文件。多份镜像需要手动指定。
+工具会在写入前验证完整内容。只更新 ESP 或保留原 Data 迁移时无须放置。
 """
 
 
-def sha_file(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open('rb') as f:
-        while chunk := f.read(1 << 20):
-            h.update(chunk)
-    return h.hexdigest()
+def record(z, name, data, compression=zipfile.ZIP_DEFLATED):
+    entry = zipfile.ZipInfo(name,date_time=(2027,1,1,0,0,0))
+    entry.create_system = 0
+    entry.external_attr = 32
+    z.writestr(entry,data,compress_type=compression,compresslevel=6 if compression else None)
 
 
-def build():
-    entries: dict[str, Path | bytes] = {
-        'tb710fu_tool.py': BASE / 'tb710fu_tool.py',
-        'layout.py': BASE / 'layout.py',
-        'hardware_profile.py': BASE / 'hardware_profile.py',
-        'personalize.py': BASE / 'personalize.py',
-        'gpt.py': BASE / 'gpt.py',
-        '启动TB710FU工具箱.cmd': BASE / '启动TB710FU工具箱.cmd',
-        'README.txt': README.encode('utf-8-sig'),
-        'root_image/把根卷放这里.txt': ROOT_FOLDER_HINT.encode('utf-8-sig'),
-        'template.json': BASE / 'template.json',
-        'images/vendor.template': BASE / 'images/vendor.template',
-        'uefi-build/boot.img': BASE / 'uefi-build/boot.img',
-        'uefi-build/boot-8g.img': BASE / 'uefi-build/boot-8g.img',
-        'uefi-build/boot-12g.img': BASE / 'uefi-build/boot-12g.img',
-    }
-    for rel in (
-        'bin/windows/adb.exe',
-        'bin/windows/AdbWinApi.dll',
-        'bin/windows/AdbWinUsbApi.dll',
-        'bin/windows/libwinpthread-1.dll',
-        'bin/windows/NOTICE.txt',
-        'tools/avbtool.py',
-        'tools/testkey_rsa4096.pem',
-        'tools/libzstd.dll',
-        'tools/zstd.LICENSE',
-        'tools/openssl.LICENSE',
-        'tools/openssl/openssl.exe',
-        'tools/openssl/libcrypto-3-x64.dll',
-        'tools/openssl/libssl-3-x64.dll',
-        'tools/openssl/libwinpthread-1.dll',
-    ):
-        entries[rel] = BASE / rel
-
-    # Safety check: no private serial / IP / personal private keys leaked
-    # (tools/testkey_rsa4096.pem is the public AOSP AVB test key, pubkey sha1 2597c218...)
-    blocked_literals = [
-        b'-----BEGIN PRIVATE KEY-----',
-        b'-----BEGIN RSA PRIVATE KEY-----',
-    ]
-    extra_blocked = [s.encode('utf-8') for s in os.environ.get('UX_FORBIDDEN_STRINGS', '').split(',') if s.strip()]
-    for name, src in entries.items():
-        data = src if isinstance(src, bytes) else src.read_bytes()
-        for bad in blocked_literals + extra_blocked:
-            if name == 'tools/testkey_rsa4096.pem' and b'PRIVATE KEY' in bad:
+def runtime():
+    """Use only the selected CPython install, without user modules, pip, keys or machine settings."""
+    require(sys.platform=='win32' and sys.version_info[:2]==(3,13) and struct.calcsize('P')==8,
+            '免安装包需要 64 位 Windows CPython 3.13 和 Tcl/Tk 8.6')
+    prefix = Path(sys.base_prefix)
+    require((prefix/'tcl/tcl8.6/init.tcl').is_file() and (prefix/'tcl/tk8.6/tk.tcl').is_file(),
+            '未找到随 Python 安装的 Tcl/Tk')
+    items = {}
+    for name in ('python.exe','python3.dll','python313.dll','vcruntime140.dll','vcruntime140_1.dll','LICENSE.txt'):
+        items[name] = prefix/name
+    for name in ('_bz2.pyd','_ctypes.pyd','_decimal.pyd','_elementtree.pyd','_hashlib.pyd','_lzma.pyd','_queue.pyd',
+                 '_socket.pyd','_ssl.pyd','_tkinter.pyd','_uuid.pyd','_wmi.pyd','_overlapped.pyd','select.pyd',
+                 'pyexpat.pyd','unicodedata.pyd','libcrypto-3.dll','libssl-3.dll','libffi-8.dll','zlib1.dll',
+                 'tcl86t.dll','tk86t.dll'):
+        items['DLLs/'+name] = prefix/'DLLs'/name
+    for folder in ('tcl8','tcl8.6','tk8.6'):
+        for path in sorted((prefix/'tcl'/folder).rglob('*')):
+            parts = path.relative_to(prefix).parts
+            if path.is_file() and not {'demos','tests','__pycache__'}.intersection(parts):
+                items['/'.join(parts)] = path
+    lib = io.BytesIO()
+    with zipfile.ZipFile(lib,'w') as z:
+        for path in sorted((prefix/'Lib').rglob('*.py')):
+            rel = path.relative_to(prefix/'Lib')
+            top = rel.parts[0].removesuffix('.py')
+            if top not in sys.stdlib_module_names or top in (
+                    'idlelib','ensurepip','venv','turtledemo','turtle','test','unittest','pydoc_data'):
                 continue
-            assert bad not in data, f'Sensitive data found in {name}'
+            if set(rel.parts)&{'tests','test','site-packages','__pycache__'}:
+                continue
+            require(not path.is_symlink(), '标准库存在符号链接 '+str(rel))
+            record(z,rel.as_posix(),path.read_bytes(),zipfile.ZIP_STORED)
+    items['python313.zip'] = lib.getvalue()
+    # Ignore PYTHONPATH and the registry. The only application directory is one level up.
+    items['python313._pth'] = b'python313.zip\nDLLs\n.\n..\n'
+    return {'runtime/'+k:v for k,v in items.items()}
 
-    tmp_zip = OUT.with_suffix('.partial')
-    with zipfile.ZipFile(tmp_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
-        for name, src in entries.items():
-            arc = f'{LABEL}/{name}'
-            if isinstance(src, bytes):
-                z.writestr(arc, src)
-            else:
-                z.write(src, arc)
 
-    with zipfile.ZipFile(tmp_zip) as z, tempfile.TemporaryDirectory() as td:
-        assert z.testzip() is None
-        assert len(z.namelist()) == len(entries)
-        assert not any(n.endswith('.zst') for n in z.namelist())
+def entries(with_charging=True):
+    result = {name:BASE/name for name in FILES}
+    result.update({'先读我.txt':START.encode('utf-8-sig'),'root_image/放置根镜像.txt':HINT.encode('utf-8-sig')})
+    for name, blob in template().items():
+        require(sha256(blob).hexdigest()==PIN[name], '模板文件不符 '+name)
+        result['images/template/'+name] = blob
+    for ram in (8,12):
+        firmware.Firmware.load(ram)
+        for name in ('profile.json','BootShim.bin','MENU.EFI','TBMEM.EFI','SILICIUM_UEFI.fd'):
+            rel = f'firmware/macos-esp-{ram}gb/'+name
+            result[rel] = BASE/rel
+    if bootchain.signature_catalog():
+        result[bootchain.CATALOG.relative_to(BASE).as_posix()] = bootchain.CATALOG
+    firmware.load_kernel()
+    for name in ('kernel.json','kernel.macho.lzma'):
+        result['firmware/'+name] = firmware.PROFILE/name
+    if with_charging:
+        for name, pin in firmware.CHARGE_470.items():
+            rel = 'firmware/charging/'+firmware.ZUXOS_470+'/'+Path(name).name.lower()
+            require(digest(BASE/rel)==pin, '缺少已核对的 470 充电套件，或加 --without-charging')
+            result[rel] = BASE/rel
+    companion.verify()
+    result[companion.FILE.relative_to(BASE).as_posix()] = companion.FILE
+    result.update(runtime())
+    return result
+
+
+def check_payload(name, data):
+    require(not set(Path(name).parts)&{'backups','private','.git','qa-local','root_image_backup'}
+            and not name.lower().endswith(('.pem','.key','.pfx','.zst','.pyc','.pdb'))
+            and (not name.lower().endswith('.img') or name.startswith('images/template/')),
+            '不允许打包 '+name)
+    for token in [b'-----BEGIN PRIVATE KEY-----',b'-----BEGIN RSA PRIVATE KEY-----',
+                  *[v.encode() for v in os.environ.get('UX_FORBIDDEN_STRINGS','').split(',') if v.strip()]]:
+        require(token not in data, '疑似敏感内容 '+name)
+    if name.startswith('firmware/'):
+        require(b'c:\\users\\' not in data.lower() and b'C\0:\0\\\0U\0s\0e\0r\0s\0\\\0' not in data,
+                '固件含有个人构建路径，请在链接时设置 /PDBALTPATH:$(BASE_NAME).pdb')
+
+
+def smoke(bundle):
+    with zipfile.ZipFile(bundle) as z, tempfile.TemporaryDirectory(dir=bundle.parent,prefix='中文 空格 ') as td:
+        require(z.testzip() is None and len(set(n.lower() for n in z.namelist()))==len(z.namelist()),
+                '压缩包回读或路径唯一性检查失败')
         z.extractall(td)
-        extracted = Path(td) / LABEL
-        assert (extracted / 'root_image/把根卷放这里.txt').is_file()
-        # End-to-end test of the extracted CMD launcher
-        res = subprocess.run(
-            ['cmd', '/c', 'echo. | 启动TB710FU工具箱.cmd -h'],
-            cwd=extracted,
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            check=True,
-        )
-        assert 'tb710fu_tool.py' in res.stdout, res.stdout + res.stderr
+        base = Path(td)/LABEL
+        manifest = json.loads((base/'manifest.json').read_bytes())
+        for name, expected in manifest['files'].items():
+            require(digest(base/name)==expected,'解压校验失败 '+name)
+        paths = dict(os.environ)
+        paths.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'),PYTHONPATH='Z:/not-installed',
+                     TCL_LIBRARY=str(base/'runtime/tcl/tcl8.6'),TK_LIBRARY=str(base/'runtime/tcl/tk8.6'))
+        def probe(args, word):
+            proc = subprocess.run(args,cwd=base,capture_output=True,text=True,encoding='utf-8',errors='replace',
+                                  env=paths,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
+            require(not proc.returncode and word in proc.stdout,proc.stdout[-300:]+proc.stderr[-1200:])
+        probe(['cmd.exe','/d','/c',CMD,'-h'],'tb710fu_tool.py')
+        probe(['cmd.exe','/d','/c',CMD,'assets'],'12 GiB')
+        probe(['cmd.exe','/d','/c',CMD,'verify-package'],'校验通过')
+        # Smoke-test the hidden window with no connected hardware and no ADB calls.
+        smoke_test = (BASE/'tests/gui_smoke.py').read_text(encoding='utf8')
+        probe([str(base/'runtime/python.exe'),'-B','-X','utf8','-c',smoke_test],'UI OK')
+        probe([str(base/'tools/openssl/openssl.exe'),'version'],'OpenSSL')
 
-    tmp_zip.replace(OUT)
-    digest = sha_file(OUT)
-    OUT.with_suffix('.zip.sha256').write_text(f'{digest}  {OUT.name}\n', encoding='ascii')
-    print(f'OK: {OUT} ({OUT.stat().st_size / (1 << 20):.2f} MiB) SHA256={digest}')
+
+def source_commit():
+    # A git-less checkout or local modifications cannot be attributed to a clean revision.
+    try:
+        def git(*args):
+            return subprocess.check_output(['git','-C',str(BASE),*args],stderr=subprocess.DEVNULL,timeout=15)
+        if Path(os.fsdecode(git('rev-parse','--show-toplevel').strip())).resolve()!=BASE:
+            return None
+        if git('status','--porcelain','--untracked-files=normal').strip():
+            return None
+        return git('rev-parse','HEAD').strip().decode('ascii')
+    except (OSError,subprocess.SubprocessError):
+        return None
 
 
-if __name__ == '__main__':
-    build()
+def build(with_charging=True):
+    folder = BASE/'dist'
+    folder.mkdir(exist_ok=True)
+    out = folder/(LABEL+('' if with_charging else '-NoADSP')+'.zip')
+    objects = entries(with_charging)
+    assets = release.inspect_assets()
+    if not with_charging:
+        assets.pop('charging',None)
+    manifest = dict(tool='1.0',tool_commit=source_commit(),uefi=firmware.MAINLINE,
+                    assets=assets,python=sys.version.split()[0],
+                    adsp_470=with_charging,included_root=False,files={})
+    with tempfile.TemporaryDirectory(dir=folder) as td:
+        tmp = Path(td)/out.name
+        with zipfile.ZipFile(tmp,'w',allowZip64=True) as z:
+            for name, src in sorted(objects.items()):
+                if isinstance(src, Path):
+                    require(src.is_file() and not src.is_symlink(),'无效的源文件 '+name)
+                    data = src.read_bytes()
+                else:
+                    data = src
+                check_payload(name,data)
+                manifest['files'][name] = sha256(data).hexdigest()
+                record(z, LABEL+'/'+name, data)
+            record(z,LABEL+'/manifest.json',(json.dumps(manifest,indent=2,ensure_ascii=False)+'\n').encode())
+        smoke(tmp)
+        tmp.replace(out)
+    value = digest(out)
+    out.with_suffix('.zip.sha256').write_text(f'{value}  {out.name}\n',encoding='ascii')
+    print(f'{len(objects)+1} files · {out.stat().st_size/MIB:.2f} MiB · SHA256 {value}\n{out}')
+
+
+if __name__=='__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--without-charging',action='store_true',help='不附带已核验的联想 470 充电固件')
+    build(not cli.parse_args().without_charging)

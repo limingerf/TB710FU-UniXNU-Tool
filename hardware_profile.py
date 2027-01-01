@@ -1,4 +1,4 @@
-"""TB710FU hardware detection (FDT CPU binning & RAM) and vendor_boot ADT/TOML patcher."""
+"""TB710FU hardware detection (FDT CPU binning & RAM) and ESP Apple device tree patcher."""
 from dataclasses import dataclass
 import hashlib
 import re
@@ -15,16 +15,12 @@ RAM_PROFILES = {
     8: {
         'dram_size': 0x980000000,
         'darwinboot_memory_size': 0x180000000,
-        'extra_args': (),
     },
     12: {
         'dram_size': 0xA6F600000,
         'darwinboot_memory_size': 0x26F600000,
-        'extra_args': ('outside-bs=0', 'outside-splash-tail=0'),
     },
 }
-MANAGED_RAM_ARGS = frozenset(('outside-bs', 'outside-splash-tail'))
-BOOT_ARGS_LIMIT = 1020
 
 FDT_MAGIC = 0xD00DFEED
 FDT_BEGIN_NODE = 1
@@ -95,6 +91,7 @@ def _parse_fdt_nodes(fdt: bytes) -> dict:
     pos = off_struct
     end = off_struct + size_struct
     root = None
+    ended = False
     stack: list[dict] = []
 
     while pos < end:
@@ -125,13 +122,15 @@ def _parse_fdt_nodes(fdt: bytes) -> dict:
             pname = _fdt_cstr(strings, nameoff)
             pval = fdt[pos:pos + plen]
             pos = _align4(pos + plen)
+            require(pname not in stack[-1]['props'], 'FDT 重复属性')
             stack[-1]['props'][pname] = pval
         elif token == FDT_END:
+            ended = True
             break
         else:
             raise ValueError(f'未知 FDT token: 0x{token:x}')
 
-    require(root is not None and not stack, 'FDT 结构不完整')
+    require(ended and root is not None and not stack, 'FDT 结构不完整')
     return root
 
 
@@ -202,9 +201,10 @@ def parse_fdt_ram_gib(fdt: bytes) -> tuple[int, str] | None:
         if is_mem and _node_enabled(child):
             total_bytes += _sum_reg_sizes(child, addr_cells, size_cells)
 
-    if total_bytes < (4 << 30):
+    if not total_bytes:
         return None
     gib_float = total_bytes / (1 << 30)
+    require(5.5 <= gib_float <= 8.5 or 9.5 <= gib_float <= 12.5, '无法区分 8 / 12 GiB 内存规格')
     ram_gib = 12 if gib_float > 9.0 else 8
     return ram_gib, f'{ram_gib} GiB (FDT System RAM 约 {gib_float:.2f} GiB)'
 
@@ -215,6 +215,7 @@ def detect_ram_gib_from_meminfo(meminfo_text: str) -> tuple[int, str]:
     kib = int(m.group(1))
     gib_float = kib / (1024 * 1024)
     require(4.0 <= gib_float <= 20.0, f'MemTotal 数值异常 ({gib_float:.2f} GiB)')
+    require(5.5 <= gib_float <= 8.5 or 9.5 <= gib_float <= 12.5, '无法区分 8 / 12 GiB 内存规格')
     ram_gib = 12 if gib_float > 9.0 else 8
     return ram_gib, f'{ram_gib} GiB (/proc/meminfo MemTotal 约 {gib_float:.2f} GiB)'
 
@@ -227,6 +228,8 @@ def detect_hardware_from_blobs(fdt: bytes, meminfo_text: str | None = None) -> H
         require(meminfo_text is not None, '无法从 FDT 或 /proc/meminfo 判断物理内存容量')
         ram = detect_ram_gib_from_meminfo(meminfo_text)
     ram_gib, ram_detail = ram
+    if meminfo_text and 'MemTotal:' in meminfo_text:
+        require(detect_ram_gib_from_meminfo(meminfo_text)[0] == ram_gib, 'FDT 和内核内存读数冲突')
     return HardwareInfo(
         ram_gib=ram_gib,
         ram_detail=ram_detail,
@@ -234,100 +237,6 @@ def detect_hardware_from_blobs(fdt: bytes, meminfo_text: str | None = None) -> H
         disabled_mpidrs=disabled,
         fdt_sha256=hashlib.sha256(fdt).hexdigest(),
     )
-
-
-# ------------------------- FAT32 In-Image File Patching -------------------------
-
-@dataclass(frozen=True)
-class FatFileRef:
-    dir_entry_offset: int
-    first_cluster: int
-    file_size: int
-    cluster_size: int
-    cluster_offsets: tuple[int, ...]
-
-
-def _fat32_geom(v: bytes | bytearray) -> tuple[int, int, int, int, int]:
-    b = 4096
-    require(len(v) > b + 512 and v[b + 82:b + 87] == b'FAT32', 'vendor_boot FAT32 头部异常')
-    bps, spc, rsvd, nfats = struct.unpack_from('<HBHB', v, b + 11)
-    fatsz = struct.unpack_from('<I', v, b + 36)[0]
-    root_cl = struct.unpack_from('<I', v, b + 44)[0]
-    require(bps == 512 and spc >= 1 and nfats == 2 and fatsz > 0, 'FAT32 几何参数异常')
-    fat_off = b + rsvd * bps
-    fat_bytes = fatsz * bps
-    data_off = fat_off + nfats * fat_bytes
-    require(v[fat_off:fat_off + fat_bytes] == v[fat_off + fat_bytes:data_off], 'FAT32 主备 FAT 表不一致')
-    return fat_off, fat_bytes, data_off, bps * spc, root_cl
-
-
-def _fat32_chain(v: bytes | bytearray, first_cluster: int) -> tuple[int, tuple[int, ...]]:
-    fat_off, fat_bytes, data_off, clsz, _ = _fat32_geom(v)
-    max_cl = fat_bytes // 4
-    n = first_cluster
-    offsets: list[int] = []
-    seen: set[int] = set()
-    while n < 0x0FFFFFF8:
-        require(2 <= n < max_cl and n not in seen, 'FAT32 簇链异常')
-        seen.add(n)
-        offsets.append(data_off + (n - 2) * clsz)
-        n = struct.unpack_from('<I', v, fat_off + n * 4)[0] & 0x0FFFFFFF
-    return clsz, tuple(offsets)
-
-
-def fat32_find_file(v: bytes | bytearray, short_path: str) -> FatFileRef:
-    """Find a file in vendor_boot's FAT32 volume by 8.3 short path (e.g. EFI/UNIXNU/UNIXNU~1.TOM)."""
-    _, _, _, _, cur_cl = _fat32_geom(v)
-    parts = [p.upper() for p in short_path.strip('/').split('/') if p]
-    require(parts, '空 FAT32 路径')
-
-    for depth, target in enumerate(parts):
-        clsz, offsets = _fat32_chain(v, cur_cl)
-        found = None
-        for cl_off in offsets:
-            for pos in range(cl_off, cl_off + clsz, 32):
-                ent = v[pos:pos + 32]
-                if ent[0] == 0:
-                    break
-                if ent[0] == 0xE5 or ent[11] == 0x0F:
-                    continue
-                name = bytes(ent[0:8]).decode('ascii', 'replace').strip()
-                ext = bytes(ent[8:11]).decode('ascii', 'replace').strip()
-                fname = f'{name}.{ext}' if ext else name
-                if fname.upper() == target:
-                    attr = ent[11]
-                    fcl = (struct.unpack_from('<H', ent, 20)[0] << 16) | struct.unpack_from('<H', ent, 26)[0]
-                    fsize = struct.unpack_from('<I', ent, 28)[0]
-                    found = (pos, attr, fcl, fsize)
-                    break
-            if found:
-                break
-        require(found is not None, f'FAT32 中找不到 {short_path} (缺失 {target})')
-        pos, attr, fcl, fsize = found
-        is_last = depth == len(parts) - 1
-        if is_last:
-            require((attr & 0x10) == 0, f'FAT32 目标是目录而非文件：{short_path}')
-            f_clsz, f_offsets = _fat32_chain(v, fcl)
-            require(fsize <= len(f_offsets) * f_clsz, f'FAT32 文件大小超出簇链：{short_path}')
-            return FatFileRef(pos, fcl, fsize, f_clsz, f_offsets)
-        require((attr & 0x10) != 0, f'FAT32 路径中间节点不是目录：{target}')
-        cur_cl = fcl
-    raise ValueError(f'FAT32 路径解析失败：{short_path}')
-
-
-def fat32_read_file(v: bytes | bytearray, ref: FatFileRef) -> bytes:
-    raw = b''.join(bytes(v[off:off + ref.cluster_size]) for off in ref.cluster_offsets)
-    return raw[:ref.file_size]
-
-
-def fat32_write_file(v: bytearray, ref: FatFileRef, data: bytes) -> FatFileRef:
-    cap = len(ref.cluster_offsets) * ref.cluster_size
-    require(len(data) <= cap, f'写入数据 ({len(data)} B) 超出已分配 FAT32 簇容量 ({cap} B)')
-    for idx, off in enumerate(ref.cluster_offsets):
-        chunk = data[idx * ref.cluster_size:(idx + 1) * ref.cluster_size]
-        v[off:off + ref.cluster_size] = chunk.ljust(ref.cluster_size, b'\0')
-    struct.pack_into('<I', v, ref.dir_entry_offset + 28, len(data))
-    return FatFileRef(ref.dir_entry_offset, ref.first_cluster, len(data), ref.cluster_size, ref.cluster_offsets)
 
 
 # ------------------------- Apple Device Tree (ADT) Patching -------------------------
@@ -343,6 +252,7 @@ def _parse_adt_node(buf: bytes | bytearray, pos: int = 0) -> tuple[dict, int]:
         plen = struct.unpack_from('<I', buf, pos + 32)[0] & 0x7FFFFFFF
         val_off = pos + 36
         require(val_off + plen <= len(buf), f'ADT 属性 {pname} 长度越界')
+        require(pname not in props, 'ADT 重复属性')
         props[pname] = (val_off, plen)
         pos = val_off + _align4(plen)
     children: list[dict] = []
@@ -438,48 +348,3 @@ def patch_adt(adt_bytes: bytes, *, mpidrs: tuple[int, ...] | None = None, ram_gi
     if mpidrs is not None:
         require(check['mpidrs'] == validate_mpidrs(mpidrs), 'ADT CPU MPIDR 回读校验失败')
     return out
-
-
-# ------------------------- DarwinBoot unixnu.toml Patching -------------------------
-
-def patch_unixnu_toml(toml_bytes: bytes, ram_gib: int) -> bytes:
-    require(ram_gib in RAM_PROFILES, f'不支持的内存配置：{ram_gib} GiB')
-    text = toml_bytes.decode('utf-8')
-    m = re.search(r'^(args\s*=\s*")([^"]*)("\r?)$', text, re.MULTILINE)
-    require(m is not None, 'unixnu.toml 中未找到 args = "..." 行')
-    tokens = [tok for tok in m.group(2).split() if tok.split('=', 1)[0] not in MANAGED_RAM_ARGS]
-    tokens.extend(RAM_PROFILES[ram_gib]['extra_args'])
-    new_args = ' '.join(tokens)
-    require(len(new_args.encode('utf-8')) < BOOT_ARGS_LIMIT, f'boot-args 超出 {BOOT_ARGS_LIMIT} 字节上限')
-    updated = text[:m.start()] + m.group(1) + new_args + m.group(3) + text[m.end():]
-    return updated.encode('utf-8')
-
-
-# ------------------------- Combined vendor_boot Helpers -------------------------
-
-ADT_FAT_PATH = 'EFI/UNIXNU/PAYLOADS/KERNEL~1.ADT'
-TOML_FAT_PATH = 'EFI/UNIXNU/UNIXNU~1.TOM'
-
-
-def inspect_vendor_hardware(vendor_bytes: bytes) -> dict:
-    adt_ref = fat32_find_file(vendor_bytes, ADT_FAT_PATH)
-    toml_ref = fat32_find_file(vendor_bytes, TOML_FAT_PATH)
-    info = inspect_adt(fat32_read_file(vendor_bytes, adt_ref))
-    toml_text = fat32_read_file(vendor_bytes, toml_ref).decode('utf-8', 'replace')
-    m = re.search(r'^args\s*=\s*"([^"]*)"', toml_text, re.MULTILINE)
-    info['boot_args'] = m.group(1) if m else ''
-    return info
-
-
-def patch_vendor_hardware(v: bytearray, *, mpidrs: tuple[int, ...] | None = None, ram_gib: int | None = None) -> dict:
-    if mpidrs is not None or ram_gib is not None:
-        adt_ref = fat32_find_file(v, ADT_FAT_PATH)
-        adt_old = fat32_read_file(v, adt_ref)
-        adt_new = patch_adt(adt_old, mpidrs=mpidrs, ram_gib=ram_gib)
-        fat32_write_file(v, adt_ref, adt_new)
-    if ram_gib is not None:
-        toml_ref = fat32_find_file(v, TOML_FAT_PATH)
-        toml_old = fat32_read_file(v, toml_ref)
-        toml_new = patch_unixnu_toml(toml_old, ram_gib)
-        fat32_write_file(v, toml_ref, toml_new)
-    return inspect_vendor_hardware(bytes(v))

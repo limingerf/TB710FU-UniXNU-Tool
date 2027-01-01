@@ -119,7 +119,8 @@ def patch_esp(source,output,ram, *, profile=firmware.PROFILE, kernel=False, kern
                     config_info(result.read(CONFIG))[1]==reserve,'离线更新意外改变 Data 或 Android')
         report.update(ram_gib=ram, source_sha256=espfs.digest(source), android_sha256=android,
                       kernel_only=kernel_only,
-                      reserve_mib=reserve, mainline=firmware.MAINLINE, hardware_tested=False, offline=True)
+                      reserve_mib=reserve, mainline=firmware.MAINLINE, hardware_tested=False, offline=True,
+                      menu_sha256=sha(files[firmware.MENU]) if firmware.MENU in files else None)
         (folder/'result.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8')
         folder.rename(output)
     return report

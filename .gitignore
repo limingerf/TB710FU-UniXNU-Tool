@@ -35,4 +35,7 @@ qa-local/
 build/
 macOS/*.zip
 *.apfs
+*.cdr
+*.dbr
+*.dpapi
 runtime/

@@ -1,6 +1,7 @@
 """FDT regression tests from the upstream toolkit, plus current ESP checks."""
 import struct
 import unittest
+from unittest.mock import patch
 
 import hardware_profile as hp
 from firmware import Firmware, PROFILE, load_kernel
@@ -154,7 +155,11 @@ class TestAllInOne(unittest.TestCase):
             assets = template()
             self.assertNotIn('EFI/UniXNU/Payloads/kernel.macho',assets)
             hw = hp.HardwareInfo(gb,'mock',cpus,hp.disabled_for_mpidrs(cpus),'')
-            offset,meta = personalize(assets,'TEST0001',hw,secrets.token_hex(10),old.mac)
+            # Geometry is also testable in a source-only checkout. Full tablet enrollment is
+            # tested separately against the sealed OPD seed.
+            with patch('tablet.verify',return_value=assets[SEED]):
+                offset,meta,initial = personalize(assets,'TEST0001',hw,secrets.token_hex(10),old.mac)
+            self.assertEqual(list(initial),[4891])
             info = hp.inspect_adt(assets[ADT])
             self.assertEqual((info['ram_gib'],info['mpidrs']),(gb,cpus))
             args,reserve = config_info(assets[CONFIG])

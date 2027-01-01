@@ -5,12 +5,15 @@ import json
 import bootchain
 import companion
 import firmware
+import tablet
+import enrollment
 from layout import digest, require
 from personalize import template
 from rootfs import sha
 
 TOOL_BASE = '78b19c2d03f1fa896d3ecf3cc009abaf20f7e7bc'
 UEFI_TREE = 'db65e099845076db3a8f80d8a7d56977b6478e5a'
+MENU_TREE = '06226e892c2b850caa7b5ccf7133449a8b563e5d'
 
 
 def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
@@ -18,6 +21,8 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
     result = dict(tool_base=TOOL_BASE, profiles={}, template_files=len(template()))
     if official:
         result.update(uefi=firmware.MAINLINE, uefi_tree=UEFI_TREE,
+                      menu_commit=firmware.MENU_COMMIT, menu_tree=MENU_TREE,
+                      menu_profile='USB7',
                       display_opd=dict(pr=142, head='c73016dde1a7b930baf114d082b15709ea687c27',
                                        compared_changes=15, binary_source='local A-slot build'))
         records = bootchain.signature_catalog()
@@ -31,7 +36,7 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
         fw = firmware.Firmware.load(ram,folder)
         if official:
             require((sha(fw.fd),sha(fw.menu))==firmware.PROFILE_HASHES[ram] and sha(fw.app)==firmware.MEMORY_HASH,
-                    '固件不属于本次主线构建，请勿混入未验证的对比分支')
+                    '固件与本次 USB7 版本不符')
         result['profiles'][str(ram)] = dict(fd=sha(fw.fd),menu=sha(fw.menu),
                                            tbmem=sha(fw.app),shim=sha(fw.shim))
         log(f'{ram} GiB 的 A 槽固件、菜单与动态内存校验通过，菜单 {sha(fw.menu)[:12]}')
@@ -54,6 +59,12 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
         result['opd'] = dict(build=companion.OPD_BUILD,commit=companion.OPD_COMMIT,
                              archive=companion.OPD_ZIP,program=program)
         log(f'OPD 14 {companion.OPD_BUILD}  ·  主程序 {program[:12]}')
+    if official:
+        raw = tablet.verify()
+        require(digest(enrollment.CRYPTO)==enrollment.LIB_SHA,'OPD 加密组件未通过校验')
+        result['tablet'] = dict(bytes=len(raw),sha256=tablet.ASSET_SHA,opd=companion.OPD_COMMIT,
+                                account='created-during-install',keyboard=True,pin='opt-in-default-yes')
+        log('已核对预装 OPD 的脱敏 Data、平板设置和加密组件')
     return result
 
 
@@ -61,7 +72,9 @@ def verify_folder(folder=firmware.BASE):
     """Check every shipped byte, ignoring the user's later images and local backups."""
     folder = Path(folder).resolve()
     manifest = json.loads((folder/'manifest.json').read_bytes())
-    require(manifest['uefi']==firmware.MAINLINE and manifest['assets']==inspect_assets(log=lambda _:None),
+    require(manifest['uefi']==firmware.MAINLINE and manifest['menu_commit']==firmware.MENU_COMMIT
+            and manifest['included_root']==('root_image/unixnu_minimal.apfs.zst' in manifest['files'])
+            and manifest['assets']==inspect_assets(log=lambda _:None),
             '组件版本与发布清单不符')
     for name, expected in manifest['files'].items():
         path = (folder/name).resolve()

@@ -7,6 +7,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 import os
 
 import jobs
+import enrollment
 import firmware
 import companion
 from gpt import MIN, capacity
@@ -22,7 +23,7 @@ FONT = 'Microsoft YaHei UI'
 MODES = {'free':'仅使用未分配空间', 'rebuild':'清空并重建 Android', 'keep':'复用现有布局'}
 ACTIONS = ('install','partition','migrate','update-uefi','update-kernel','fastboot-esp','restore-esp','resume','export-boot','patch-esp')
 DESCRIPTIONS = {
-    'install':'自动适配内存和 CPU，准备根镜像、持久化 Data 与 ESP。首次安装最后写入 boot_a。',
+    'install':'自动安装 OPD 和平板优化。点击执行后可设置用户名、密码和触控 PIN。',
     'partition':'只准备分区。新 ESP 会初始化为 FAT32，已有 ESP 保留原文件。',
     'migrate':'从旧版 unixnu 迁移。核对原种子和 Data 绝对位置，仅在需要时裁剪日志预留区。',
     'update-uefi':'更新菜单、TBMEM、设备树与启动参数。保留 Android、macOS 内核及 Data。',
@@ -35,7 +36,7 @@ DESCRIPTIONS = {
 }
 LABELS = {**TITLES, 'patch-esp':'离线更新 ESP', 'fastboot-esp':'Fastboot 更新 ESP'}
 ACTIONS_LABEL = ('安装与分区','ESP 维护','恢复与离线')
-SCOPES = ('仅更新主线引导','只更新 macOS 内核','更新主线引导和内核')
+SCOPES = ('仅更新 USB7 引导','只更新 macOS 内核','更新 USB7 引导和内核')
 
 
 def label(parent, text='', *, size=10, color=INK, bold=False, bg=None, **kw):
@@ -59,6 +60,94 @@ def field(parent, variable, width=10, **kw):
     return tk.Entry(parent,textvariable=variable,width=width,bg=CARD,fg=INK,relief='flat',
                     font=(FONT,10),highlightbackground='#BFCDDF',highlightcolor=ACCENT,
                     highlightthickness=1,insertbackground=ACCENT,**kw)
+
+
+class AccountDialog:
+    """One transient form. The main window never retains password or PIN fields."""
+    def __init__(self,parent):
+        self.reply = None
+        win = self.win = tk.Toplevel(parent)
+        win.withdraw()
+        win.title('首次安装  ·  macOS 账户与触控登录')
+        win.transient(parent)
+        win.configure(bg=CARD,padx=22,pady=16)
+        win.resizable(False,False)
+        label(win,'设置平板登录',size=15,bold=True).pack(fill='x')
+        label(win,'OPD 和屏幕键盘会随系统安装。登录后请按提示允许辅助功能。',color=SUB,
+              size=10).pack(fill='x',pady=(3,12))
+        self.fields = []
+        self.values = [tk.StringVar(win,text) for text in ('tb710fu','','','','')]
+        def row(i,text):
+            line = tk.Frame(win,bg=CARD)
+            line.pack(fill='x',pady=4)
+            label(line,text,width=13).pack(side='left')
+            entry = field(line,self.values[i],width=27,show='' if i==0 else '●',exportselection=False)
+            entry.pack(side='left',fill='x',expand=True,ipady=5)
+            self.fields.append(entry)
+        row(0,'管理员用户名')
+        label(win,'小写字母开头，可用数字、下划线和连字符，最长 31 位。',size=9,color=SUB).pack(fill='x')
+        row(1,'系统密码')
+        row(2,'确认系统密码')
+        label(win,'至少 10 个字符。建议选择屏幕键盘能直接输入的字符。',size=9,color=SUB).pack(fill='x')
+        tk.Frame(win,bg=BORDER,height=1).pack(fill='x',pady=(12,6))
+        self.enabled = tk.BooleanVar(win,True)
+        tk.Checkbutton(win,text='用平板触控 PIN 登录和解锁（推荐）',variable=self.enabled,
+                       command=self._toggle,anchor='w',font=(FONT,11,'bold'),bg=CARD,
+                       activebackground=CARD,fg=ACCENT).pack(fill='x')
+        self.note = label(win,size=9,color=SUB)
+        self.note.pack(fill='x',pady=(0,4))
+        row(3,'数字 PIN')
+        row(4,'确认 PIN')
+        self.error = label(win,size=9,color=RED,wraplength=450,justify='left')
+        self.error.pack(fill='x',pady=5)
+        footer = tk.Frame(win,bg=CARD)
+        footer.pack(fill='x')
+        button(footer,'继续检查安装方案',self._save,True).pack(side='right')
+        button(footer,'取消',self._cancel).pack(side='right',padx=10)
+        self._toggle()
+        win.protocol('WM_DELETE_WINDOW',self._cancel)
+        win.bind('<Escape>',lambda _:self._cancel())
+        win.bind('<Return>',lambda _:self._save())
+        win.update_idletasks()
+        x = parent.winfo_rootx()+(parent.winfo_width()-win.winfo_reqwidth())//2
+        y = parent.winfo_rooty()+(parent.winfo_height()-win.winfo_reqheight())//2
+        win.geometry(f'+{max(x,0)}+{max(y,0)}')
+
+    def _toggle(self):
+        enabled = self.enabled.get()
+        self.note.configure(text=('4–8 位数字。OPD 将加密保存系统密码，仍可用系统密码登录。'
+                                  if enabled else '仅使用系统密码登录，登录窗口会提供无障碍键盘。'))
+        for i in (3,4):
+            if not enabled:
+                self.values[i].set('')
+            self.fields[i].configure(state='normal' if enabled else 'disabled')
+        self.error.configure(text='')
+
+    def _save(self):
+        name,password,repeat,pin,again = [v.get() for v in self.values]
+        enabled = self.enabled.get()
+        try:
+            enrollment.validate_login(name,password,pin if enabled else None,enabled)
+            require(password==repeat,'两次系统密码不一致，请重新输入。')
+            require(not enabled or pin==again,'两次 PIN 不一致，请重新输入。')
+        except ValueError as e:
+            self.error.configure(text=str(e))
+            return
+        self.reply = (name,password,pin if enabled else None)
+        self._cancel()
+
+    def _cancel(self):
+        for var in self.values:
+            var.set('')
+        self.win.destroy()
+
+    def ask(self):
+        self.win.deiconify()
+        self.win.grab_set()
+        self.fields[0].focus_set()
+        self.fields[0].selection_range(0,'end')
+        self.win.wait_window()
+        return self.reply
 
 
 class Toolbox:
@@ -162,7 +251,7 @@ class Toolbox:
         self.open_btn = button(bottom,'备份目录',self.backup_folder)
         self.open_btn.pack(side='left')
         if companion.FILE.is_file():
-            self.companion_btn = button(bottom,'OPD 14 安装包',self.open_companion)
+            self.companion_btn = button(bottom,'旧版更新 OPD 14',self.open_companion)
             self.companion_btn.pack(side='left',padx=(8,0))
         self.stage_label = label(bottom,textvariable=self.stage,size=9,color=SUB,justify='left',wraplength=360)
         self.stage_label.pack(side='left',padx=12)
@@ -299,7 +388,11 @@ class Toolbox:
             if self.g and self.g.mac:
                 self._checkbox('允许清空已有 macOS Data 并重新初始化',self.reset)
         if key=='install':
-            self._file('root','根镜像（自动找）')
+            preset = firmware.BASE/'root_image/unixnu_minimal.apfs.zst'
+            self._file('root','根镜像（可选）' if preset.is_file() else '根镜像（自动找）')
+            if preset.is_file():
+                label(self.form,'留空自动使用离线包内的 27.3 根镜像。新装包含 OPD、触控登录和屏幕键盘。',
+                      color=GREEN,size=9,wraplength=560,justify='left').pack(fill='x',pady=(0,3))
         if key in ('install','migrate'):
             row = self._row()
             self.extra = button(row,'更多选项  ▾',self._toggle)
@@ -541,7 +634,13 @@ class Toolbox:
                             self.g = self.connected = None
                             self.summary.set('任务完成，下一次操作前请重新检测')
                             self._preview()
-                            messagebox.showinfo('完成','分区回读通过，设备仍在 A 槽 TWRP。请查看运行记录。',parent=self.win)
+                            tip = '分区回读通过，设备仍在 A 槽 TWRP。'
+                            if self.task in ('install','resume','migrate'):
+                                tip += '\n\n从恢复环境重启后，建议先确认 Android 能启动，再从菜单选 macOS。' \
+                                       '安卓双启动未充分实测，请自行测试。'
+                            if self.task=='install':
+                                tip += '\n\n首次登录若出现系统密码页，可用屏幕键盘。进入桌面后按提示允许 OPD 的辅助功能。'
+                            messagebox.showinfo('完成',tip,parent=self.win)
         except Empty:
             pass
         finally:
@@ -587,7 +686,7 @@ class Toolbox:
     def open_companion(self):
         try:
             companion.verify()
-            self._append('已核对 '+companion.FILE.name+'。将此 ZIP 传到平板 macOS 桌面，解压后双击 Install-OPD.command。')
+            self._append('已核对 '+companion.FILE.name+'。新装已预装。仅更新旧桌面时将 ZIP 传到平板，解压后双击 Install-OPD.command。')
             if os.name=='nt':
                 os.startfile(companion.FILE.parent)
         except (OSError,ValueError) as exc:
@@ -635,22 +734,20 @@ class Toolbox:
             return
         try:
             opt = self._options(apply)
-            password = None
+            password = pin = None
             if self.task=='install' and apply:
-                password = simpledialog.askstring('创建 macOS 账户','设置 tb710fu 的管理员密码，至少 10 个字符。',
-                                                  show='*',parent=self.win)
-                if password is None:
+                answer = AccountDialog(self.win).ask()
+                if answer is None:
                     return
-                require(len(password)>=10,'密码至少 10 个字符')
-                require(password == simpledialog.askstring('确认密码','再次输入密码',show='*',parent=self.win),
-                        '两次输入的密码不一致')
+                opt.username,password,pin = answer
+                opt.enable_pin = pin is not None
         except ValueError as exc:
             messagebox.showerror('检查输入',str(exc),parent=self.win)
             return
         binding = self.connected
         def perform():
             device = Device(binding[0] if binding else None)
-            run_action(device,opt,password=password,confirm=self._ask,log=self._log,expected=binding)
+            run_action(device,opt,password=password,pin=pin,confirm=self._ask,log=self._log,expected=binding)
             if opt.dry_run:
                 return '只读预检通过'
             return '签名请求已导出' if opt.action=='export-boot' else '写入完成'

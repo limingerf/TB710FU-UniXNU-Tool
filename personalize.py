@@ -1,7 +1,6 @@
 """Use the sanitized template as a file source only. Its B-slot kernel is never exported."""
 from pathlib import Path
 import hashlib
-import json
 import os
 import plistlib
 import re
@@ -11,6 +10,8 @@ import tomllib
 from espfs import Volume, u32
 from hardware_profile import inspect_adt, patch_adt, _parse_adt_node
 from layout import BLOCK, GIB, ROOT_BYTES, identity, metadata, plan, require
+import enrollment
+import tablet
 from rootfs import sha
 from uefi.tb710fu_memory import prepare_pair
 
@@ -111,29 +112,30 @@ def for_hardware(adt, cfg, hardware, *, fresh=False):
     return tree, config
 
 
-def personalize(files, serial, hardware, password, partition, reserve_mib=1024):
+def personalize(files, serial, hardware, password, partition, reserve_mib=1024, *, username='tb710fu', pin=None):
     require(re.fullmatch(r'[A-Za-z0-9]{8}', serial), '脱敏模板要求 8 位字母数字序列号')
-    require(len(password) >= 10 and '\0' not in password, 'tb710fu 的管理员密码至少 10 个字符')
+    enrollment.validate_login(username,password,pin,pin is not None)
     adt = bytearray(files[ADT])
     slot, length = _parse_adt_node(adt)[0]['props']['serial-number']
     require(length == 9 and not any(adt[slot:slot+length]), '序列号占位符不存在')
     adt[slot:slot+8] = serial.encode('ascii')
     files[ADT], files[CONFIG] = for_hardware(bytes(adt), config_for(files[CONFIG], reserve_mib, fresh=True),
                                              hardware, fresh=True)
-    raw = bytearray(files[SEED])
-    descriptor = json.loads((BASE/'template.json').read_bytes())
-    pos = descriptor['shadow']
-    require(len(raw) == descriptor['packed'] and pos == 18481484 and raw[pos:pos+275] == bytes(275)
-            and sha(raw) == PIN[SEED], '密码占位或 Data 模板错误')
+    require(sha(files[SEED]) == PIN[SEED], '只允许个性化全新脱敏模板')
+    disk = tablet.Seed(tablet.verify())
     salt = os.urandom(32)
     key = hashlib.pbkdf2_hmac('sha512', password.encode(), salt, 50000, 128)
     shadow = plistlib.dumps({'SALTED-SHA512-PBKDF2': dict(entropy=key, iterations=50000, salt=salt)},
                             fmt=plistlib.FMT_BINARY)
     require(len(shadow) == 275, '密码记录长度错误')
-    raw[pos:pos+275] = shadow
+    initial = disk.accounts(username,shadow)
+    if pin is not None:
+        initial[disk.enrollment_page()] = enrollment.envelope(files[ADT],username,password,pin)
+    raw = disk.raw
     offset, pages = plan(partition.size, ROOT_BYTES, 4*GIB, reserve_mib)
     struct.pack_into('<Q', raw, 16, pages*BLOCK)
     files[SEED] = bytes(raw)
     size, seed_id = identity(files[SEED])
     require(size == pages*BLOCK, 'Data 种子回读错误')
-    return offset, metadata(pages, seed_id)
+    # The FAT seed contains no password verifier or vault. They belong to persistent Data.
+    return offset, metadata(pages, seed_id), initial

@@ -33,6 +33,24 @@ def smoke():
     assert app.connected is None and not exceptions
     if sys.platform=='win32':
         assert ctypes.CDLL(str(firmware.BASE/'tools/libzstd.dll')).ZSTD_versionNumber() >= 10400
+    dialog = desktop.AccountDialog(window)
+    assert dialog.enabled.get() and dialog.values[0].get()=='tb710fu'
+    for value,text in zip(dialog.values,('qa_tablet','synthetic-test','synthetic-test','001247','002147')):
+        value.set(text)
+    dialog._save()
+    assert dialog.reply is None and dialog.error.cget('text') and dialog.fields[3].cget('show')
+    dialog.values[-1].set('001247')
+    dialog._save()
+    assert dialog.reply == ('qa_tablet','synthetic-test','001247') and not any(v.get() for v in dialog.values)
+    dialog = desktop.AccountDialog(window)
+    dialog.values[1].set('synthetic-skip')
+    dialog.values[2].set('synthetic-skip')
+    dialog.values[3].set('0012')
+    dialog.enabled.set(False)
+    dialog._toggle()
+    assert not dialog.values[3].get() and dialog.fields[4].cget('state')=='disabled'
+    dialog._save()
+    assert dialog.reply == ('tb710fu','synthetic-skip',None)
     window.destroy()
     print('UI OK',len(desktop.ACTIONS))
 

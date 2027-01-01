@@ -3,6 +3,11 @@ import argparse
 import json
 from pathlib import Path
 import secrets
+import struct
+import plistlib
+
+import enrollment
+from tablet import ACCOUNT, RECORDS, Seed, tag
 import tempfile
 
 import espfs
@@ -76,9 +81,30 @@ def simulate(tmp, opt):
             assert data_range(d.g.mac,capacity//BLOCK,512) == (first,end)
         assert d.read(first-g.mac.first,len(header)//BLOCK+1,d.part('unixnu')) == header+payload
     else:
-        install = Options('install','rebuild',64,root=opt.root,avb_key=opt.avb_key,dry_run=False)
-        interrupt(d,'format',install,inputs,password=secrets.token_urlsafe(18))
+        install = Options('install','rebuild',64,root=opt.root,avb_key=opt.avb_key,dry_run=False,username='qa_tablet')
+        interrupt(d,'format',install,inputs,password=secrets.token_urlsafe(18),pin='001247')
+        saved = jobs.pending(d.serial,backups)
+        job = jobs.Job.open(saved,log)
+        meta = job.get('data-new.bin')
+        pages = job._pages(meta)
+        assert len(pages)==2
+        interrupt(d,'unixnu-'+str(job.s['data_offset']+1),resume,inputs)
+        assert not any(d.read(job.s['data_offset'],1,d.part('unixnu')))
         state = run_action(d,resume,**inputs)
+        assert not (saved/enrollment.JOB_FILE).exists() and state['pin_enabled']
+        assert all(d.read(i,1,d.part('unixnu'))==page for i,page in pages.items())
+        with espfs.volume(d.part('esp')) as vol:
+            seed = vol.read(SEED)
+            size,seed_id = identity(seed)
+            assert meta[24:56].hex()==seed_id and struct.unpack_from('<Q',meta,16)[0]==size//BLOCK
+            disk = Seed(seed)
+            assert not any(page in seed for page in pages.values())
+            account, pending = pages.values()
+            inode, = [v for k,v in disk.entries(RECORDS[ACCOUNT][0]) if tag(k)==(3,ACCOUNT)]
+            record = plistlib.loads(account[:struct.unpack_from('<Q',inode,len(inode)-40)[0]])
+            assert record['name']==['qa_tablet'] and record['home']==['/Users/qa_tablet']
+            assert any(record['ShadowHashData'][0]) and json.loads(pending)['pinSlot']['pinLength']==6
+            assert disk.enrollment_page() + state['data_offset'] + len(meta)//BLOCK in pages
         assert d.trace.count('format')==1 and 'unixnu' in d.written
         assert d.hash_blocks(d.part('unixnu'),0,ROOT_BYTES//BLOCK)==ROOT_SHA
     assert d.trace[-1]=='boot_a-0' and state['phase']=='done'
@@ -96,6 +122,8 @@ def simulate(tmp, opt):
                     version=state['android_version'],charging=has_charger,slot='a',format_calls=d.trace.count('format'),
                     writes=sorted(d.written), gpt_writes=sum(x.startswith('gpt-') for x in d.trace),
                     esp_mib=d.g.esp.size//MIB, reserve_mib=state['options']['reserve'], physical_device=False)
+    if not migration:
+        evidence['opd'] = 'custom user + PIN, resume after bitmap, verified pages, transient file removed'
     d.trace.clear()
     s = run_action(d,Options(action='update-uefi',dry_run=False),**inputs)
     assert s['phase']=='done' and not d.trace

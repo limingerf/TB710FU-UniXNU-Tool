@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import time
 
+import enrollment
 from gpt import GPT, Plan
 from layout import BLOCK, MIB, ROOT_BYTES, ROOT_SHA, digest, require
 from rootfs import Root, sha
@@ -258,6 +259,15 @@ class Job:
                     'SHNGROOT 全分区镜像区域回读失败')
         self.record('data')
 
+    def _pages(self, meta):
+        s = self.s
+        if enrollment.JOB_FILE not in s['hashes']:
+            require('account' not in s and not any(meta[BLOCK:]), '任务缺少账户初始化页')
+            return {}  # unmodified 1.0 jobs
+        pages = enrollment.open_pages(meta,self.get(enrollment.JOB_FILE))
+        require(len(pages) == 1 + int(s['pin_enabled']), '初始化页数不匹配')
+        return {s['data_offset']+len(meta)//BLOCK+i:data for i,data in pages.items()}
+
     def _data(self, d):
         g,s = self.plan.after,self.s
         if 'data-new.bin' in s['hashes']:
@@ -268,10 +278,16 @@ class Job:
             pages, expected = capacity(g.mac.blocks,self.plan.reserve_mib)
             require(pos == expected and struct.unpack_from('<Q',meta,16)[0] == pages
                     and len(meta)==(1+(pages+32767)//32768)*BLOCK, 'Data 定容与 GPT 不一致')
-            if d.read(pos,len(meta)//BLOCK,d.part('unixnu',g.mac)) != meta:
+            path = d.part('unixnu',g.mac,idle=True)
+            blocks = self._pages(meta)
+            if d.read(pos,len(meta)//BLOCK,path) != meta or any(
+                    d.read(i,1,path) != page for i,page in blocks.items()):
                 self.log('初始化持久化 Data，最后写入有效头')
                 with d.writer(self.folder,g) as write:
                     write('unixnu',pos,bytes(BLOCK))
+                    for i,page in blocks.items():
+                        write('unixnu',i,page)
+                        require(d.read(i,1,path)==page,'账户或 OPD 页回读失败')
                     write('unixnu',pos+1,meta[BLOCK:])
                     write('unixnu',pos,meta[:BLOCK])
         elif s['action']=='partition' and self.plan.before.mac!=g.mac:
@@ -289,6 +305,9 @@ class Job:
                     data = self.get(name)
                     require(d.read(s['data_offset'],len(data)//BLOCK,d.part('unixnu',g.mac))==data,
                             '持久化 Data 头或位图与计划不一致')
+                    if name == 'data-new.bin':
+                        for pos,page in self._pages(data).items():
+                            require(d.read(pos,1,d.part('unixnu',g.mac))==page, '账户或 OPD 页与任务不一致')
 
     def _check_esp_resume(self,d):
         """Reject external edits before resuming an interrupted update of an existing ESP."""
@@ -357,6 +376,9 @@ class Job:
         if 'boot-new.img' in s['hashes']:
             require(s['action'] in ('install','migrate') and 'esp-new.img' in s['hashes'],
                     '未完成 ESP 准备，拒绝写入 boot_a')
+        if 'data-new.bin' in s['hashes']:
+            require(s['action'] == 'install', '非安装任务不得初始化 Data')
+            self._pages(self.get('data-new.bin'))  # check DPAPI before any destructive step
         self._check_original(d)
         if resume and s['phase']=='esp' and {'esp-before.img','esp-new.img'}<=s['hashes'].keys():
             self._check_esp_resume(d)
@@ -396,8 +418,16 @@ class Job:
         if p.formats_android:
             require(f2fs_uuid(d,p.after)==s['formatted_uuid'], 'Android 文件系统标识变化')
         s['completed'] = datetime.now().astimezone().isoformat()
+        confidential = s['hashes'].pop(enrollment.JOB_FILE,None)
         self.record('done')
+        if confidential:
+            try:
+                (self.folder/enrollment.JOB_FILE).unlink(missing_ok=True)
+            except OSError:
+                self.log('已完成，受 Windows 账户保护的临时文件被占用，可稍后移除 enrollment.dpapi')
         self.log('已按计划完成并通过回读。保持 A 槽，未发起系统重启。')
+        if 'account' in s:
+            self.log('新装已配置 OPD。首次开机可用屏幕键盘输入系统密码，进入桌面后按提示允许辅助功能。')
 
     def resume_root(self, image, policy):
         if self.s['root_write'] and self.s['phase'] in PHASES[:PHASES.index('data')]:

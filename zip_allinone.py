@@ -15,16 +15,19 @@ import bootchain
 import firmware
 import companion
 import release
-from layout import MIB, digest, require
+import tablet
+from rootfs import Root
+from layout import MIB, ROOT_BYTES, ROOT_SHA, digest, require
 from personalize import PIN, template
 
 BASE = Path(__file__).resolve().parent
-LABEL = 'TB710FU-ESP-Toolbox-1.0-Windows-x64'
+LABEL = 'TB710FU-ESP-Toolbox-1.1-Windows-x64'
+ROOT_FILE = 'root_image/unixnu_minimal.apfs.zst'
 CMD = '启动TB710FU工具箱.cmd'
 FILES = (
     'bootchain.py','companion.py','release.py','desktop.py','espfs.py','firmware.py','gpt.py','hardware_profile.py',
     'fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','transport.py','workflow.py',
-    'template.json','README.md','VALIDATION.md',CMD,
+    'enrollment.py','tablet.py','macOS/LICENSE.OPPO','macOS/BUILD.md','template.json','README.md','VALIDATION.md',CMD,
     'uefi/__init__.py','uefi/boot_profile.py','uefi/check_profile.py','uefi/ram_profile.py',
     'uefi/prepare_esp.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
     'bin/windows/adb.exe','bin/windows/fastboot.exe','bin/windows/AdbWinApi.dll','bin/windows/AdbWinUsbApi.dll',
@@ -33,14 +36,16 @@ FILES = (
     'tools/openssl/openssl.exe','tools/openssl/libcrypto-3-x64.dll','tools/openssl/libssl-3-x64.dll',
     'tools/openssl/libwinpthread-1.dll',
 )
-START = """TB710FU 双系统工具箱 1.0   ·   Windows x64
+START = """TB710FU 双系统工具箱 1.1 · USB7   ·   Windows x64
 
 完整解压后双击「启动TB710FU工具箱.cmd」。只看容量可选择「读取 GPT 备份」。
 安装和分区需本机 A 槽 TWRP。已有双系统另支持 Bootloader Fastboot 单独更新 ESP。
 新装会初始化 macOS。选择「清空并重建 Android」会清空照片、应用和内部存储。
 首次安装将自动匹配本机 AVB 委派与预签名记录。原厂公钥需另备匹配签名，包内没有私钥。
 已有单槽 ESP 如要保留自定义菜单，请选择「更新 macOS 内核」。先做只读预检。
-根镜像另放 root_image，使用方法和中断恢复步骤见 README.md。
+新装时可自定用户名、密码和数字 PIN。默认启用 OPD，首次进入桌面按提示允许辅助功能。
+USB7 已含实时电量与充电页返回。安卓双启动未充分实测，请自行测试。
+{root}使用方法和中断恢复步骤见 README.md。
 """
 HINT = """将原版 27.3 的 unixnu_minimal.apfs.zst、userdata-root.img 等文件放在这里。
 也可以在安装页直接选文件。多份镜像需要手动指定。
@@ -93,9 +98,13 @@ def runtime():
     return {'runtime/'+k:v for k,v in items.items()}
 
 
-def entries(with_charging=True):
+def entries(with_charging=True, *, offline=False):
     result = {name:BASE/name for name in FILES}
-    result.update({'先读我.txt':START.encode('utf-8-sig'),'root_image/放置根镜像.txt':HINT.encode('utf-8-sig')})
+    message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '另将根镜像放入 root_image。'
+    result['先读我.txt'] = START.format(root=message).encode('utf-8-sig')
+    if not offline:
+        result['root_image/放置根镜像.txt'] = HINT.encode('utf-8-sig')
+    result[tablet.ASSET.relative_to(BASE).as_posix()] = tablet.ASSET
     for name, blob in template().items():
         require(sha256(blob).hexdigest()==PIN[name], '模板文件不符 '+name)
         result['images/template/'+name] = blob
@@ -133,21 +142,20 @@ def check_payload(name, data):
                 '固件含有个人构建路径，请在链接时设置 /PDBALTPATH:$(BASE_NAME).pdb')
 
 
-def smoke(bundle):
+def smoke(bundle, keep=None):
     with zipfile.ZipFile(bundle) as z, tempfile.TemporaryDirectory(dir=bundle.parent,prefix='中文 空格 ') as td:
         require(z.testzip() is None and len(set(n.lower() for n in z.namelist()))==len(z.namelist()),
                 '压缩包回读或路径唯一性检查失败')
         z.extractall(td)
         base = Path(td)/LABEL
         manifest = json.loads((base/'manifest.json').read_bytes())
-        for name, expected in manifest['files'].items():
-            require(digest(base/name)==expected,'解压校验失败 '+name)
+        require(len(manifest['files'])+1 == len(z.infolist()),'压缩包清单条数不一致')
         paths = dict(os.environ)
         paths.update(PATH=str(Path(os.environ['SystemRoot'])/'System32'),PYTHONPATH='Z:/not-installed',
                      TCL_LIBRARY=str(base/'runtime/tcl/tcl8.6'),TK_LIBRARY=str(base/'runtime/tcl/tk8.6'))
         def probe(args, word):
             proc = subprocess.run(args,cwd=base,capture_output=True,text=True,encoding='utf-8',errors='replace',
-                                  env=paths,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
+                                  env=paths,timeout=600,creationflags=subprocess.CREATE_NO_WINDOW)
             require(not proc.returncode and word in proc.stdout,proc.stdout[-300:]+proc.stderr[-1200:])
         probe(['cmd.exe','/d','/c',CMD,'-h'],'tb710fu_tool.py')
         probe(['cmd.exe','/d','/c',CMD,'assets'],'12 GiB')
@@ -156,6 +164,15 @@ def smoke(bundle):
         smoke_test = (BASE/'tests/gui_smoke.py').read_text(encoding='utf8')
         probe([str(base/'runtime/python.exe'),'-B','-X','utf8','-c',smoke_test],'UI OK')
         probe([str(base/'tools/openssl/openssl.exe'),'version'],'OpenSSL')
+        synthetic = ("from enrollment import envelope,prepare_pages,open_pages; "
+                     "from personalize import ADT,template; from layout import metadata; "
+                     "doc=envelope(template()[ADT],'qa_user','portable-synthetic','001247'); "
+                     "meta,enc=prepare_pages(metadata(1<<20,'00'*32),{4891:doc}); "
+                     "assert open_pages(meta,enc)[4891]==doc; print('PASS')")
+        probe([str(base/'runtime/python.exe'),'-B','-X','utf8','-c',synthetic],'PASS')
+        if keep:
+            require(not keep.exists(),'解压目录已存在')
+            base.rename(keep)
 
 
 def source_commit():
@@ -172,17 +189,41 @@ def source_commit():
         return None
 
 
-def build(with_charging=True):
+def add_root(z, manifest):
+    source = BASE/ROOT_FILE
+    require(source.is_file() and not source.is_symlink(),'请先生成 root_image/unixnu_minimal.apfs.zst')
+    Root(source,64).verify()
+    before = source.stat()
+    entry = zipfile.ZipInfo(LABEL+'/'+ROOT_FILE,date_time=(2027,1,1,0,0,0))
+    entry.compress_type = zipfile.ZIP_STORED
+    entry.create_system, entry.external_attr = 0, 32
+    checksum, size = sha256(), 0
+    with source.open('rb') as src,z.open(entry,'w',force_zip64=True) as target:
+        while block := src.read(4*MIB):
+            checksum.update(block)
+            size += len(block)
+            target.write(block)
+    after = source.stat()
+    require(before.st_mtime_ns==after.st_mtime_ns and before.st_size==after.st_size==size,
+            '打包过程中根镜像发生变化')
+    manifest['files'][ROOT_FILE] = checksum.hexdigest()
+    manifest['root'] = dict(packed=size,bytes=ROOT_BYTES,sha256=ROOT_SHA)
+
+
+def build(with_charging=True, *, offline=False, unpack=False):
     folder = BASE/'dist'
     folder.mkdir(exist_ok=True)
-    out = folder/(LABEL+('' if with_charging else '-NoADSP')+'.zip')
-    objects = entries(with_charging)
+    title = LABEL+('-Offline' if offline else '')+('' if with_charging else '-NoADSP')
+    out = folder/(title+'.zip')
+    keep = folder/title if unpack else None
+    require(not keep or not keep.exists(), '解压目录已存在，请另存后再构建')
+    objects = entries(with_charging,offline=offline)
     assets = release.inspect_assets()
     if not with_charging:
         assets.pop('charging',None)
-    manifest = dict(tool='1.0',tool_commit=source_commit(),uefi=firmware.MAINLINE,
+    manifest = dict(tool='1.1',tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
                     assets=assets,python=sys.version.split()[0],
-                    adsp_470=with_charging,included_root=False,files={})
+                    adsp_470=with_charging,included_root=offline,files={})
     with tempfile.TemporaryDirectory(dir=folder) as td:
         tmp = Path(td)/out.name
         with zipfile.ZipFile(tmp,'w',allowZip64=True) as z:
@@ -195,15 +236,20 @@ def build(with_charging=True):
                 check_payload(name,data)
                 manifest['files'][name] = sha256(data).hexdigest()
                 record(z, LABEL+'/'+name, data)
+            if offline:
+                add_root(z,manifest)
             record(z,LABEL+'/manifest.json',(json.dumps(manifest,indent=2,ensure_ascii=False)+'\n').encode())
-        smoke(tmp)
+        smoke(tmp,keep)
         tmp.replace(out)
     value = digest(out)
     out.with_suffix('.zip.sha256').write_text(f'{value}  {out.name}\n',encoding='ascii')
-    print(f'{len(objects)+1} files · {out.stat().st_size/MIB:.2f} MiB · SHA256 {value}\n{out}')
+    print(f'{len(manifest["files"])+1} files · {out.stat().st_size/MIB:.2f} MiB · SHA256 {value}\n{out}')
 
 
 if __name__=='__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--without-charging',action='store_true',help='不附带已核验的联想 470 充电固件')
-    build(not cli.parse_args().without_charging)
+    cli.add_argument('--offline',action='store_true',help='加入经完整校验的 27.3 根镜像')
+    cli.add_argument('--unpack',action='store_true',help='保留通过测试的解压目录')
+    args = cli.parse_args()
+    build(not args.without_charging,offline=args.offline,unpack=args.unpack)

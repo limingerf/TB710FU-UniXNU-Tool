@@ -9,6 +9,7 @@ import tempfile
 
 import bootchain
 import espfs
+import enrollment
 import firmware
 import jobs
 from gpt import capacity, MIN
@@ -40,6 +41,8 @@ class Options:
     reset_macos: bool = False
     reboot_recovery: bool = True
     dry_run: bool = True
+    username: str = 'tb710fu'
+    enable_pin: bool = True
 
 
 def inspect_boot(boot):
@@ -128,6 +131,10 @@ def confirm_message(job):
         result.append('清空 Android 所有用户数据')
     if s['action']=='install' or (p.before.mac != p.after.mac and s['action']=='partition'):
         result.append(f'初始化 macOS 分区 {p.after.mac.size/GIB:.3f} GiB，旧 macOS 数据将丢失')
+    if 'account' in s:
+        result.append('管理员 '+s['account']+' · 预装 OPD、屏幕键盘与平板显示优化')
+        result.append('启用触控 PIN，保留系统密码入口' if s['pin_enabled'] else '使用系统密码和登录屏幕键盘')
+        result.append('首次进入桌面后按系统提示确认辅助功能授权')
     if 'data-preserve.bin' in s['hashes']:
         result.append('保留已核对的 macOS Data')
     if 'esp-new.img' in s['hashes']:
@@ -206,11 +213,16 @@ def _migration(d,job,hw,fw,assets,legacy,old_reserve):
         job.track(name)
 
 
-def _install(d,job,hw,assets,opt,password):
+def _install(d,job,hw,assets,opt,password,pin):
     g = job.plan.after
-    offset, meta = personalize(assets,d.serial,hw,password,g.mac,job.plan.reserve_mib)
-    job.s['data_offset'] = offset
+    enrollment.validate_login(opt.username,password,pin,opt.enable_pin)
+    offset, meta, pages = personalize(assets,d.serial,hw,password,g.mac,job.plan.reserve_mib,
+                                      username=opt.username,pin=pin)
+    meta, confidential = enrollment.prepare_pages(meta,pages)
+    require(enrollment.open_pages(meta,confidential)==pages,'安装凭据回读失败')
+    job.s.update(data_offset=offset,account=opt.username,pin_enabled=opt.enable_pin)
     job.put('data-new.bin',meta)
+    job.put(enrollment.JOB_FILE,confidential)
     old = job.plan.before.mac
     if old and old.first == g.mac.first and old.size >= ROOT_BYTES:
         dev = d.part('unixnu',old,idle=True)
@@ -240,7 +252,7 @@ def _check_backup(job, source, hw, fw):
     shutil.copyfile(original,job.folder/'esp-new.img')
 
 
-def prepare_job(device, opt, folder, password, log=print, *, expected=None):
+def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=None):
     require(opt.action in jobs.ACTIONS, '无效的写入操作')
     d = device
     g,hw,status = snapshot(d)
@@ -336,7 +348,7 @@ def prepare_job(device, opt, folder, password, log=print, *, expected=None):
             if opt.action=='migrate':
                 _migration(d,job,hw,fw,files,legacy,old_reserve)
             else:
-                _install(d,job,hw,files,opt,password)
+                _install(d,job,hw,files,opt,password,pin)
             files.update(fw.application_files())
             files[firmware.ANDROID] = android
             pair = firmware.charging(android,opt.charging,opt.firmware,version=info['version'])
@@ -397,7 +409,7 @@ def run_action(device, opt, **kwargs):
     return _run_action(device,opt,**kwargs)
 
 
-def _run_action(device, opt, *, password=None, confirm=None, log=print, expected=None,
+def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print, expected=None,
                backup_base=None):
     """dry_run and check have no calls to writer(), format_android(), remap() or adb push."""
     backups = Path(backup_base or jobs.BACKUPS)
@@ -449,10 +461,13 @@ def _run_action(device, opt, *, password=None, confirm=None, log=print, expected
     if opt.action=='install':
         if opt.dry_run:
             password = secrets.token_urlsafe(24)
-        require(password and len(password)>=10, '请设置至少 10 个字符的管理员密码')
+            pin = f'{secrets.randbelow(100000000):08d}' if opt.enable_pin else None
+        enrollment.validate_login(opt.username,password,pin,opt.enable_pin)
+    else:
+        require(pin is None and password is None,'仅新装时设置系统密码和触控 PIN')
     with tempfile.TemporaryDirectory(prefix='esp-stage-',dir=backups.parent if backups.parent.exists() else None) as tmp:
         temp = Path(tmp)/'prepared'
-        job = prepare_job(device,opt,temp,password,log,expected=expected)
+        job = prepare_job(device,opt,temp,password,log,expected=expected,pin=pin)
         log(confirm_message(job))
         if opt.dry_run:
             log('只读预检通过。未向设备上传文件、写入、格式化或重启。')

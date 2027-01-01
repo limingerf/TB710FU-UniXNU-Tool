@@ -2,6 +2,9 @@
 import argparse
 import getpass
 import json
+import sys
+
+import enrollment
 from pathlib import Path
 
 from firmware import PROFILE
@@ -11,7 +14,7 @@ from offline import Offline, offline_gpt, patch_esp
 from transport import Device
 from workflow import Options, TITLES, choose_plan, describe_plan, confirm_message, run_action
 
-VERSION = '27.3 · ESP 1.0'
+VERSION = '27.3 · ESP 1.1'
 
 
 def parser():
@@ -30,6 +33,8 @@ def parser():
     p.add_argument('--serial',help='限定设备序列号。离线模板生成时指定 8 位序列号')
     p.add_argument('--ram',type=int,choices=(8,12),help='离线内存规格，在线仅用于核对')
     p.add_argument('--root',type=Path,help='27.3 根镜像 .img / .zst')
+    p.add_argument('--username',help='首次安装的 macOS 管理员短用户名，可在执行时输入')
+    p.add_argument('--no-pin',action='store_true',help='首次安装使用系统密码和屏幕键盘，跳过 PIN 设置')
     p.add_argument('--firmware',type=Path,default=PROFILE,help='主线 macos-esp-*gb 和 A 槽内核目录')
     p.add_argument('--signed-boot',type=Path,help='本机签好的 96 MiB boot_a.img')
     p.add_argument('--avb-key',type=Path,help='与本机 vbmeta_a 已委派的 boot 公钥对应的密钥')
@@ -56,6 +61,7 @@ def _confirm(job):
 def main(argv=None):
     args = parser().parse_args(argv)
     action = args.action
+    require(action=='install' or (args.username is None and not args.no_pin),'账户选项仅适用于 install')
     if action=='gui':
         require(not args.apply and not args.dry_run, '图形界面请直接运行，无需执行参数')
         from desktop import launch
@@ -123,11 +129,24 @@ def main(argv=None):
             log('仅验证本地文件，未连接设备。实际挂载、可写状态和 TWRP 能力尚未验证。')
         else:
             d = Device(args.serial)
-        password = None
-        if args.apply and action=='install':
-            password = getpass.getpass('为管理员 tb710fu 设置密码，至少 10 个字符 > ')
-            require(password==getpass.getpass('再次输入 > '),'两次密码不一致')
-        result = run_action(d,opt,password=password,confirm=_confirm,log=log)
+        password = pin = None
+        if action=='install':
+            opt.username = enrollment.validate_name(args.username if args.username is not None else 'tb710fu')
+            opt.enable_pin = not args.no_pin
+            if args.apply:
+                require(sys.stdin.isatty(), '请在交互终端运行，系统密码和 PIN 不接受管道或命令行参数')
+                if args.username is None:
+                    opt.username = enrollment.validate_name(input('管理员用户名 [tb710fu] > ').strip() or 'tb710fu')
+                password = getpass.getpass('设置系统密码，至少 10 个字符 > ')
+                require(password==getpass.getpass('再次输入系统密码 > '),'两次密码不一致')
+                if not args.no_pin:
+                    answer = input('使用 OPD 触控 PIN 登录和解锁？系统密码将加密保存 [Y/n] > ').strip().lower()
+                    require(answer in ('','y','yes','是','n','no','否'),'请输入 Y 或 N')
+                    opt.enable_pin = answer not in ('n','no','否')
+                if opt.enable_pin:
+                    pin = getpass.getpass('设置 4–8 位数字 PIN > ')
+                    require(pin==getpass.getpass('再次输入 PIN > '),'两次 PIN 不一致')
+        result = run_action(d,opt,password=password,pin=pin,confirm=_confirm,log=log)
     if args.json:
         if action=='plan':
             result = dict(partitions=result.describe(), formats_android=result.formats_android,

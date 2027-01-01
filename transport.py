@@ -269,8 +269,15 @@ class Device:
                 capacity = entry.blocks if entry else SIZES['boot_a']//BLOCK
                 require(pos+count <= capacity, '写入超出分区范围')
                 dest = self.part(name,entry,idle=True)
-            local.write_bytes(data)
-            run(*self.adb,'push',str(local),stage,timeout=360)
+            if name == 'unixnu' and count == 1 and any(data):
+                # Account and vault pages must not be cached unprotected in upload.tmp.
+                proc = subprocess.run((*self.adb,'shell','-T','cat > '+stage), input=data,
+                                      capture_output=True,timeout=90,
+                                      creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                require(proc.returncode == 0,'Data 单页传输失败')
+            else:
+                local.write_bytes(data)
+                run(*self.adb,'push',str(local),stage,timeout=360)
             expected = sha(data)
             require(self.sh('sha256sum '+stage,timeout=180).split()[0] == expected, 'ADB 传输校验失败')
             self.sh(f'dd if={stage} of={dest} bs=4096 seek={pos} conv=notrunc,fsync',timeout=600)

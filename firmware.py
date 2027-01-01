@@ -14,12 +14,19 @@ from uefi.prepare_esp import SHIM, charger_files
 
 BASE = Path(__file__).resolve().parent
 MAINLINE = '469ee3a671ba3ff91cfb29743c3aeb70a7b85d06'
+MENU_COMMIT = '7977ea64c34974e9e8104958f14eb687a31df49e'
+# SHA-256 of the two tested USB7 build inputs, including their local CodeView paths.
+USB7_BUILD = {
+    8: 'e22e122ec9cdc59e0ff5b06e00715c79ecfec758495cbd0421dbdd452d2f258c',
+    12: '2f8e8a15e6b69a87a29f933f43c826dfa3e4d7e58a2d3ed15fd90b153d70af60',
+}
+FIELD_MEMORY = '5475e642a2458338d44f520433f895da00f9767beadffe27d027a00363f00984'
 PROFILE = BASE/'firmware'
 PROFILE_HASHES = {
     8: ('c6d171cd3e3f76e0a82d3c3eb8cdc927bac573c74a9038a4635d8eac34f26ba3',
-        '455805b74ba0c537c9aef60e1d777d3a72fdeb776c46a3932a2c4446f16e8004'),
+        '2e0c9c1cdcb41dd938ecb62caaa71c62b7216264c8f0fb123600eaa7c2260aeb'),
     12: ('38899e281da6075da54c427cd24ec1b86bc202279702799054d7b4dba144ded7',
-         '8aba48b5b815e61eb67ba8cbfa6c49670a1e40f7a2363cddb657140ef35ef360'),
+         '63bc2aee1ccdd7147818a1e717bb9302136564a9d43970bdf59632666092199f'),
 }
 MEMORY_HASH = '3a32e907a2e974587dcbb72e00e6fd5e8a273a6fcaf958aec83bf68834501376'
 MENU = 'EFI/TB710FU/MENU.EFI'
@@ -60,10 +67,10 @@ class Firmware:
                 and record['memory']['ram_gib'] == ram, '固件与设备内存容量或系统类型不一致')
         obj = cls(ram, *((root/f).read_bytes() for f in ('SILICIUM_UEFI.fd','BootShim.bin','MENU.EFI','TBMEM.EFI')))
         require(sha(obj.shim) == SHIM and check(obj.fd, obj.menu, ram, 'macos', obj.app) == record,
-                'FD、菜单、TBMEM 或 BootShim 与主线 profile.json 不一致')
+                'FD、菜单、TBMEM 或 BootShim 与配套 profile.json 不一致')
         if root.resolve()==(PROFILE/f'macos-esp-{ram}gb').resolve():
             require((sha(obj.fd),sha(obj.menu))==PROFILE_HASHES[ram] and sha(obj.app)==MEMORY_HASH,
-                    '内置固件与已核对的主线版本不一致，请检查发布包')
+                    '内置固件与已核对的 USB7 版本不一致，请检查发布包')
         return obj
 
     def application_files(self):
@@ -139,18 +146,16 @@ def existing_apps(volume, hw, fw, *, kernel=None, kernel_only=False):
     if kernel_only:
         require(kernel and volume.contains(MEMORY) and volume.read(MEMORY,8*MIB)[:2]==b'MZ'
                 and adt==volume.read(ADT) and cfg==volume.read(CONFIG),
-                '此 ESP 尚未完成动态内存适配，请先核对并更新主线引导')
+                '此 ESP 尚未完成动态内存适配，请先核对并更新 ESP 引导')
         return {KERNEL:kernel}
     result = {**fw.application_files(), ADT:adt, CONFIG:cfg}
-    # These fielded 12 GiB apps use identical mainline code with full CodeView
-    # paths. Keep them intact only for the verified old -> release pair.
-    if hw.ram_gib==12 and volume.contains(MEMORY):
+    # Keep equivalent deployed binaries, but never suppress a real MENU update.
+    if sha(fw.menu) == PROFILE_HASHES[hw.ram_gib][1] and sha(old_menu) == USB7_BUILD[hw.ram_gib]:
+        result[MENU] = old_menu
+    if hw.ram_gib == 12 and volume.contains(MEMORY):
         old_app = volume.read(MEMORY,8*MIB)
-        deployed = ('946ae162e285589b57e6b286e947ae7eaa012294d26ba0912db20254fe479682',
-                    '5475e642a2458338d44f520433f895da00f9767beadffe27d027a00363f00984')
-        release = (PROFILE_HASHES[12][1], MEMORY_HASH)
-        if (sha(old_menu),sha(old_app))==deployed and (sha(fw.menu),sha(fw.app))==release:
-            result.update({MENU:old_menu, MEMORY:old_app})
+        if sha(fw.app)==MEMORY_HASH and sha(old_app)==FIELD_MEMORY:
+            result[MEMORY] = old_app
     if kernel is not None:
         result[KERNEL] = kernel
     return result

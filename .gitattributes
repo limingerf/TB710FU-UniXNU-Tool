@@ -1,8 +1,12 @@
 *.cmd text eol=crlf
 *.command text eol=lf
+*.sh text eol=lf
+/macOS/*.py text eol=lf
+/macOS/LICENSE.OPPO text eol=lf
 /*.py text eol=lf
 /tests/*.py text eol=lf
 /uefi/* text eol=lf
 *.md text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
+/tests/*.cpp text eol=lf

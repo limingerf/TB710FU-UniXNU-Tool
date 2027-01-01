@@ -121,6 +121,24 @@ class TransportGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.idle('sda14',userdata=True)
 
+    def test_private_data_page_uses_binary_stdin(self):
+        d = object.__new__(transport.Device)
+        d.adb = ('adb','-s','TEST0001')
+        d.part = lambda *args,**kw: '/dev/block/sda15'
+        page = bytes(range(256))*16
+        g = table().propose(32,'rebuild').after
+        d.sh = lambda cmd,**kwargs: transport.sha(page) if cmd.startswith('sha256sum') else '/tmp/ux.X0aBc815'
+        d.read = lambda *args: page
+        with TemporaryDirectory() as tmp, patch('transport.subprocess.run') as send:
+            send.return_value.returncode = 0
+            folder = Path(tmp)
+            with d.writer(folder,g) as write:
+                write('unixnu',g.mac.blocks-200000,page)
+                self.assertFalse((folder/'upload.tmp').exists())
+            self.assertEqual(send.call_args.kwargs['input'],page)
+            self.assertIn('-T',send.call_args.args[0])
+            self.assertNotIn(page,send.call_args.args[0])
+
     def test_device_allowlist_and_ranges(self):
         d = object.__new__(transport.Device)
         d.sh = lambda cmd,**kwargs:'/tmp/ux.X0aBc815'

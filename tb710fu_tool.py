@@ -14,11 +14,12 @@ from offline import Offline, offline_gpt, patch_esp
 from transport import Device
 from workflow import Options, TITLES, choose_plan, describe_plan, confirm_message, run_action
 
-VERSION = '27.3 · ESP 1.1'
+VERSION = '27.3 · ESP 1.2'
 
 
 def parser():
-    p = argparse.ArgumentParser(description='TB710FU 单槽 ESP 工具箱 '+VERSION,allow_abbrev=False)
+    p = argparse.ArgumentParser(description='TB710FU 单槽 ESP 工具箱 '+VERSION+
+        '。一键刷机须从 Android A 槽启动，授权 ADB Shell root 并能读取 /sys/firmware/fdt。',allow_abbrev=False)
     p.add_argument('action', nargs='?',choices=['gui',*TITLES,'patch-esp','fastboot-esp','assets','verify-package'],default='gui',
                    help='不指定操作时启动桌面工具箱。CLI 默认只读，写入需 --apply 和现场确认')
     intent = p.add_mutually_exclusive_group()
@@ -29,7 +30,7 @@ def parser():
     p.add_argument('--mode',choices=('free','rebuild','keep','migrate'),default='free',
                    help='使用未分配空间 / 重建 Android / 保留布局 / 预览迁移')
     p.add_argument('--reset-macos',action='store_true',help='允许重装已有 macOS，丢弃旧 Data')
-    p.add_argument('--no-recovery-reboot',action='store_true',help='若分区映射未刷新，保留记录等待手工重进 TWRP')
+    p.add_argument('--no-android-reboot',action='store_true',help='保留 Android 时，若映射未刷新则等手动重启。重建须进 9008')
     p.add_argument('--serial',help='限定设备序列号。离线模板生成时指定 8 位序列号')
     p.add_argument('--ram',type=int,choices=(8,12),help='离线内存规格，在线仅用于核对')
     p.add_argument('--root',type=Path,help='27.3 根镜像 .img / .zst')
@@ -82,7 +83,7 @@ def main(argv=None):
         print(json.dumps(dict(verified=n)) if args.json else f'发布包 {n} 个文件校验通过')
         return n
     if action=='fastboot-esp':
-        from fastboot_esp import Fastboot, update
+        from fastboot_esp import maintain
         require(args.mode=='free' and args.gib is None and args.esp_mib is None and
                 not (args.output or args.offline or args.reset_macos or args.avb_key or args.signed_boot or
                      args.root or args.charging or args.stock_zip or args.ram or args.mpidrs) and args.firmware==PROFILE,
@@ -91,7 +92,7 @@ def main(argv=None):
             print(message)
             target = 'ESP '+serial
             return input(f'输入 {target} 继续，回车取消 > ').strip()==target
-        result = update(Fastboot(args.serial),source=args.source_esp,backup=args.backup,
+        result = maintain(args.serial,source=args.source_esp,backup=args.backup,
                         kernel=args.include_kernel,kernel_only=args.kernel_only,apply=args.apply,
                         confirm=ask,log=(lambda _:None) if args.json else print)
         if args.json:
@@ -109,10 +110,11 @@ def main(argv=None):
     require(args.offline or not (args.mpidrs or args.stock_zip), '在线模式自动检测 CPU 和 Android 来源')
     require(not args.offline or not args.apply or action=='export-boot', '离线备份不能用于设备写入')
     require(not args.avb_key or not args.signed_boot, '签名输入二选一')
+    require(not args.no_android_reboot or args.mode!='rebuild', '重建 Android 必须进入 9008 并重启')
     require(not args.backup or action=='restore-esp','仅 restore-esp 接受 --backup')
     opt = Options(action,args.mode,args.gib,args.esp_mib,args.root,args.firmware,args.signed_boot,
                   args.avb_key,args.charging,args.backup,args.ram,args.reset_macos,
-                  not args.no_recovery_reboot,not args.apply)
+                  not args.no_android_reboot,not args.apply)
     def log(line):
         if not args.json:
             print(line,flush=True)
@@ -126,7 +128,7 @@ def main(argv=None):
             ids = parse_mpidrs_arg(args.mpidrs)
             hw = HardwareInfo(args.ram,'离线',ids,disabled_for_mpidrs(ids),'offline')
             d = Offline(args.offline,hw,args.serial,args.stock_zip)
-            log('仅验证本地文件，未连接设备。实际挂载、可写状态和 TWRP 能力尚未验证。')
+            log('仅验证本地文件，未连接设备。没有验证 Android root、实时核心表和设备写入条件。')
         else:
             d = Device(args.serial)
         password = pin = None

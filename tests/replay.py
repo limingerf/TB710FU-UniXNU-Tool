@@ -47,7 +47,7 @@ def simulate(tmp, opt):
         g = table(total=size,free=22*G+256,extra={15:('unixnu',size-22*G-256,size-6,LINUX)})
     else:
         ids = (0,512,768,1024,1536,1792)
-        g = offline_gpt(opt.gpt) if opt.gpt else table()
+        g = offline_gpt(opt.gpt) if opt.gpt else table(count=128, extra={4:('persist',904,9095,LINUX)})
     hw = HardwareInfo(8 if migration else 12,'QA',ids,disabled_for_mpidrs(ids),'simulated')
     d = Disk(tmp/'drive',hw,g,stock_zip=opt.stock_zip)
     backups = tmp/'backups'
@@ -74,7 +74,7 @@ def simulate(tmp, opt):
         interrupt(d,'boot_a-0',resume,inputs)
         trace = d.trace[:]
         state = run_action(d,resume,**inputs)
-        assert d.trace == trace and 'format' not in trace and 'unixnu' not in d.written
+        assert d.trace == trace and 'format' not in trace and 'edl' not in trace and 'unixnu' not in d.written
         assert d.g.user == g.user and d.g.esp.size == 511*MIB and d.g.mac.size == g.mac.size-512*MIB
         with espfs.volume(d.part('esp')) as vol:
             assert vol.read(SEED)==seed and config_info(vol.read(CONFIG))[1]==512
@@ -105,7 +105,8 @@ def simulate(tmp, opt):
             assert record['name']==['qa_tablet'] and record['home']==['/Users/qa_tablet']
             assert any(record['ShadowHashData'][0]) and json.loads(pending)['pinSlot']['pinLength']==6
             assert disk.enrollment_page() + state['data_offset'] + len(meta)//BLOCK in pages
-        assert d.trace.count('format')==1 and 'unixnu' in d.written
+        assert d.trace.count('format')==d.trace.count('edl')==1 and 'unixnu' in d.written
+        assert d.erased=={g.user.first,g.parts['metadata'].first}
         assert d.hash_blocks(d.part('unixnu'),0,ROOT_BYTES//BLOCK)==ROOT_SHA
     assert d.trace[-1]=='boot_a-0' and state['phase']=='done'
     assert not jobs.pending(d.serial,backups)
@@ -148,7 +149,10 @@ def simulate(tmp, opt):
         saved = sorted((backups/d.serial).glob('esp-*'))[-1]
         with espfs.volume(d.part('esp')) as volume:
             for k,v in firmware.Firmware.load(hw.ram_gib).application_files().items():
-                assert volume.read(k)==v
+                if k==firmware.MEMORY and hw.ram_gib==12 and sha(prior.app)==firmware.FIELD_MEMORY:
+                    # The deployed 12 GiB TBMEM has an equivalent build and must remain byte-identical.
+                    v = prior.app
+                assert volume.read(k)==v, k
         run_action(d,Options('restore-esp',backup=saved,dry_run=False),**inputs)
         assert len(d.trace)>len(updated) and all(x.startswith('esp-') for x in d.trace)
         assert digest(d.part('esp'))==before

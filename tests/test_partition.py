@@ -107,14 +107,14 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.hw = HardwareInfo(8,'test',(0,768,1024,1280,1536,1792),(256,512),'fake')
-        self.g = table()
+        self.g = table(free=64*G)
         self.d = Disk(self.base/'device',self.hw,self.g,parts={'boot_a':bytes(96<<20)})
         self.backups = self.base/'backups'
         self.inputs = dict(backup_base=self.backups, log=lambda _:None,confirm=lambda job:True)
         mock = patch('workflow.inspect_boot',return_value={'version':'fixture','firmware':False})
         mock.start()
         self.addCleanup(mock.stop)
-        self.opt = Options('partition','rebuild',32,260,dry_run=False)
+        self.opt = Options('partition','free',32,260,dry_run=False)
 
     def test_dry_run_and_cancel_never_mutate(self):
         self.opt.dry_run = True
@@ -141,15 +141,13 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.d.trace,checks)
         with self.assertRaisesRegex(ValueError,'先在同一台设备'):
             run_action(self.d,self.opt,**self.inputs)
-        self.d.disconnect = 'format'
-        with self.assertRaises(ConnectionError):
-            run_action(self.d,Options('resume',dry_run=False),**self.inputs)
         self.d.disconnect = 'esp-0'
         with self.assertRaises(ConnectionError):
             run_action(self.d,Options('resume',dry_run=False),**self.inputs)
         r = run_action(self.d,Options('resume',dry_run=False),**self.inputs)
         self.assertEqual(r['phase'],'done')
-        self.assertEqual(self.d.trace.count('format'),1)
+        self.assertNotIn('format',self.d.trace)
+        self.assertNotIn('edl',self.d.trace)
         self.assertEqual(self.d.trace.count('esp-0'),1)
         self.assertEqual(len([k for k in self.d.trace if k.startswith('gpt-')]),4)
         self.assertEqual(self.d.written,{'esp','unixnu'})

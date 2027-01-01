@@ -84,7 +84,9 @@ def _parse_fdt_nodes(fdt: bytes) -> dict:
     require(len(fdt) >= 40, 'FDT 数据过短')
     magic, totalsize, off_struct, off_strings, _, _, _, _, size_strings, size_struct = struct.unpack_from('>10I', fdt, 0)
     require(magic == FDT_MAGIC, f'非法 FDT 魔数 (0x{magic:08x})')
-    require(40 <= totalsize <= len(fdt), 'FDT totalsize 超界')
+    require(40 <= totalsize == len(fdt) <= 16 << 20, 'FDT 标头长度与实际读取长度不符')
+    require(40 <= off_struct and off_struct % 4 == size_struct % 4 == 0
+            and off_struct + size_struct <= off_strings and size_strings > 0, 'FDT 结构区无效')
     require(off_struct + size_struct <= totalsize and off_strings + size_strings <= totalsize, 'FDT 区段超界')
 
     strings = fdt[off_strings:off_strings + size_strings]
@@ -160,16 +162,21 @@ def parse_fdt_cpus(fdt: bytes) -> tuple[int, ...]:
     require(addr_cells in (1, 2), f'不支持的 /cpus #address-cells={addr_cells}')
 
     enabled: list[int] = []
+    seen = set()
     for child in cpus_node['children']:
         if _prop_strings(child['props'].get('device_type')) != ['cpu']:
             continue
-        if not _node_enabled(child):
-            continue
+        status = child['props'].get('status', b'okay\0')
+        require(status in (b'okay\0', b'ok\0', b'disabled\0', b'fail\0') or
+                re.fullmatch(rb'fail-[A-Za-z0-9_-]+\x00', status), 'CPU 节点状态异常，无法确认核心表')
         reg = child['props'].get('reg', b'')
         cell_bytes = addr_cells * 4
         require(len(reg) == cell_bytes, f'CPU 节点 {child["name"]} 的 reg 长度异常 ({len(reg)})')
         mpidr = struct.unpack('>I' if addr_cells == 1 else '>Q', reg)[0]
-        enabled.append(mpidr)
+        require(mpidr in ALL_SM8650_MPIDRS and mpidr not in seen, 'CPU 节点 MPIDR 非法或重复')
+        seen.add(mpidr)
+        if _node_enabled(child):
+            enabled.append(mpidr)
     return validate_mpidrs(enabled)
 
 

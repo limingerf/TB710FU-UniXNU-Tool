@@ -39,7 +39,7 @@ class Options:
     backup: Path | None = None
     ram: int | None = None
     reset_macos: bool = False
-    reboot_recovery: bool = True
+    reboot_android: bool = True
     dry_run: bool = True
     username: str = 'tb710fu'
     enable_pin: bool = True
@@ -68,13 +68,16 @@ def signing_hint(info):
 
 
 def snapshot(d):
-    g,hw,status = d.snapshot(),d.hardware(),d.status()
+    hw = d.hardware()
+    g,status = d.snapshot(),d.status()
     return g,hw,status
 
 
 def describe(d, g, hw, status, log=print):
     log(f'TB710FU  ·  {d.serial}  ·  A 槽  ·  UFS LUN0 {g.total*BLOCK/GIB:.2f} GiB')
     log(f'{hw.ram_gib} GiB 内存，6 核 {format_mpidrs(hw.mpidrs)}')
+    log(('离线输入' if getattr(d,'offline',False) else 'Android root · /sys/firmware/fdt 已验证')+
+        '，屏蔽核 '+format_mpidrs(hw.disabled_mpidrs))
     log(f'A 槽活动 {status["active"]}，已确认 {status["successful"]}，剩余尝试 {status["retries"]}')
     for name in ('userdata','unixnu','esp'):
         part = g.parts.get(name)
@@ -113,7 +116,7 @@ def describe_plan(plan, log=print):
         pages,_ = capacity(plan.after.mac.blocks,plan.reserve_mib)
         log(f'按新装计算，Data 虚拟盘 {pages*BLOCK/GIB:.2f} GiB，日志预留 {plan.reserve_mib} MiB')
     if plan.formats_android:
-        log('将重建 F2FS，清空 Android 应用、照片和内部存储。GPT 备份不含用户文件。')
+        log('将进入 9008 离线重建，清空 Android 应用、照片和内部存储。GPT 备份不含用户文件。')
     else:
         log('保留 Android userdata，未请求格式化。')
 
@@ -121,14 +124,20 @@ def describe_plan(plan, log=print):
 def confirm_message(job):
     s,p = job.s,job.plan
     result = [TITLES[s['action']]+' · '+s['serial']]
-    if p.changed:
+    if p.changed and s['phase'] in ('ready','gpt','edl'):
         result.append(f'Android 数据区 {p.before.user.size/GIB:.2f} → {p.after.user.size/GIB:.2f} GiB')
         result.append(f'macOS {p.after.mac.size/GIB:.2f} GiB，ESP {p.after.esp.size/MIB:.0f} MiB')
         result.append('修改 LUN0 主备 GPT')
-        if s['options']['reboot']:
-            result.append('映射未生效时重新进入 TWRP')
+        if not p.formats_android:
+            result.append('必要时重启到 Android 加载新分区表' if s['options']['reboot'] and not s.get('remap_started')
+                          else '分区映射未刷新时，需手动重启到 Android 并继续任务')
     if p.formats_android:
-        result.append('清空 Android 所有用户数据')
+        if s['phase'] in ('ready','edl'):
+            result.extend(['进入 9008，清空所有 Android 用户数据，自动重启',
+                           '清空 userdata 前 64 MiB 与 metadata，再更新 GPT',
+                           '重建后需重新开启 USB 调试，并向 ADB Shell 授予 root 权限'])
+        else:
+            result.append('只核对重建后的 Android，不会再次清空')
     if s['action']=='install' or (p.before.mac != p.after.mac and s['action']=='partition'):
         result.append(f'初始化 macOS 分区 {p.after.mac.size/GIB:.3f} GiB，旧 macOS 数据将丢失')
     if 'account' in s:
@@ -184,7 +193,7 @@ def _fresh_boot(d, job, fw, boot, opt):
         job.put(name+'.img',parts[name])
     with tempfile.TemporaryDirectory(dir=job.folder) as temp:
         android, signed = bootchain.prepare_boot(parts,fw,Path(temp),key=opt.avb_key,signed=opt.signed_boot)
-    require(signed is not None and d.tmp_free()>=112, '需要已签名的 boot_a 和至少 112 MiB TWRP 临时空间')
+    require(signed is not None and d.tmp_free()>=112, '需要已签名的 boot_a 和至少 112 MiB Android 内存盘空间')
     d.part('boot_a',idle=True)
     job.put('boot-new.img',signed)
     job.log(f'Android 原厂内核 {sha(android)[:16]}，新 boot_a 签名与现有链一致')
@@ -293,7 +302,7 @@ def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=N
     d.preflight(p.before,p.after)
     options = dict(gib=opt.gib, mode=p.mode, esp_mib=opt.esp_mib,
                    reserve=p.reserve_mib, old_reserve=old_reserve,
-                   reboot=opt.reboot_recovery and p.changed and not info['firmware'])
+                   reboot=opt.reboot_android and p.changed and not p.formats_android and not info['firmware'])
     job = jobs.Job.new(folder,d,hw,opt.action,p,options,log)
     job.s['boot_before'] = sha(boot)
     job.s['android_version'] = info['version']
@@ -303,8 +312,11 @@ def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=N
     if p.mode=='migrate':
         free_required += g.mac.size-p.after.mac.size
     require(shutil.disk_usage(folder).free >= free_required, '电脑剩余空间不足，需备份 GPT、启动链与 ESP')
-    if p.formats_android:
-        job.s['old_uuid'] = None if getattr(d,'offline',False) else f2fs_uuid(d,g)
+    if p.formats_android and not getattr(d,'offline',False):
+        job.s['old_uuid'] = f2fs_uuid(d,g)
+        require(job.s['old_uuid'], '无法复核原 Android F2FS 双超级块和 UUID，禁止进入 9008')
+        job.s['unit_record'] = d.factory_id(g)
+        log('Android 重建将进入 9008。请预装 QDLoader 驱动，并确保清空后能重新取得 ADB Shell root')
     if g.mac and opt.action in ('install','partition'):
         job.put('unixnu-first.bin',d.read(0,1,d.part('unixnu',g.mac)))
     original = None
@@ -411,7 +423,7 @@ def run_action(device, opt, **kwargs):
 
 def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print, expected=None,
                backup_base=None):
-    """dry_run and check have no calls to writer(), format_android(), remap() or adb push."""
+    """Dry runs and checks never enter 9008, upload files, write blocks or reboot."""
     backups = Path(backup_base or jobs.BACKUPS)
     serial = device.serial
     require(jobs.SERIAL.fullmatch(serial),'设备标识无效')
@@ -429,6 +441,8 @@ def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print
             return plan
         boot = device.read_part('boot_a')
         result = inspect_boot(boot)
+        result.update(ram_gib=hw.ram_gib,mpidrs=list(hw.mpidrs),disabled_mpidrs=list(hw.disabled_mpidrs),
+                      cpu_source='offline' if getattr(device,'offline',False) else '/sys/firmware/fdt')
         log('boot_a 来源 '+result['version'])
         if result['firmware']:
             log('常驻固件 '+bootchain.resident(boot,hw.ram_gib)[:16])
@@ -448,8 +462,12 @@ def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print
         job.bind(device)
         if job.s['phase']=='gpt':
             job._gpt_state(device)
+        elif job.s['phase']=='edl':
+            require(job.plan.formats_android and device.snapshot().raw==job.plan.before.raw,
+                    '9008 前的设备布局不符，请勿再次清空')
         else:
-            require(device.snapshot().writes()==job.plan.after.writes(),'当前分区表与待续任务不符')
+            require(device.snapshot().writes()==job.plan.after.writes(),
+                    '当前分区表与待续任务不符，禁止自动重分区或重复清空')
         if job.s['root_write'] and job.s['phase'] in jobs.PHASES[:jobs.PHASES.index('data')]:
             job.resume_root(find_root_image(opt.root or job.s['root_path']),template()[VROOT])
         log(confirm_message(job))
@@ -482,6 +500,8 @@ def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print
         try:
             job.apply(device)
         except (Exception,KeyboardInterrupt):
-            log('已中止，请保留 TWRP 和该目录。最后检查点 '+job.s['phase'])
+            log('已中止，请保留备份和任务目录。最后检查点 '+job.s['phase'])
+            if job.s['phase']=='edl-writing':
+                log('9008 写入结果未知。请保持当前模式，勿重发、刷整机包或强制重启。')
             raise
         return job.s

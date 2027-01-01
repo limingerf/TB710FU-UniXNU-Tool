@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 
 import bootchain
+import edl
 import firmware
 import companion
 import release
@@ -21,12 +22,12 @@ from layout import MIB, ROOT_BYTES, ROOT_SHA, digest, require
 from personalize import PIN, template
 
 BASE = Path(__file__).resolve().parent
-LABEL = 'TB710FU-ESP-Toolbox-1.1-Windows-x64'
+LABEL = 'TB710FU-ESP-Toolbox-1.2-Windows-x64'
 ROOT_FILE = 'root_image/unixnu_minimal.apfs.zst'
 CMD = '启动TB710FU工具箱.cmd'
 FILES = (
     'bootchain.py','companion.py','release.py','desktop.py','espfs.py','firmware.py','gpt.py','hardware_profile.py',
-    'fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','transport.py','workflow.py',
+    'edl.py','fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','transport.py','workflow.py',
     'enrollment.py','tablet.py','macOS/LICENSE.OPPO','macOS/BUILD.md','template.json','README.md','VALIDATION.md',CMD,
     'uefi/__init__.py','uefi/boot_profile.py','uefi/check_profile.py','uefi/ram_profile.py',
     'uefi/prepare_esp.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
@@ -36,11 +37,16 @@ FILES = (
     'tools/openssl/openssl.exe','tools/openssl/libcrypto-3-x64.dll','tools/openssl/libssl-3-x64.dll',
     'tools/openssl/libwinpthread-1.dll',
 )
-START = """TB710FU 双系统工具箱 1.1 · USB7   ·   Windows x64
+START = """TB710FU 双系统工具箱 1.2 · USB7   ·   Windows x64
 
 完整解压后双击「启动TB710FU工具箱.cmd」。只看容量可选择「读取 GPT 备份」。
-安装和分区需本机 A 槽 TWRP。已有双系统另支持 Bootloader Fastboot 单独更新 ESP。
-新装会初始化 macOS。选择「清空并重建 Android」会清空照片、应用和内部存储。
+先正常进入 A 槽 Android，开启 USB 调试并在平板上允许这台电脑。Android 必须已 root。
+在 root 管理器中给 ADB Shell（Shell / UID 2000）授予 root 权限，点击「检测 Android 设备」。
+无法读取 /sys/firmware/fdt 或未检测到 6 个有效核心时，工具会停止一键刷机。无需第三方恢复环境。
+日常更新直接在 Android 下操作。Fastboot 写入也从 Android 开始，单独进入 Fastboot 只可预检。
+新装会初始化 macOS。仅「清空并重建 Android」使用 9008，会清空照片、应用和内部存储。
+选择重建前备份数据并安装 Qualcomm 9008 驱动，离线驱动包在 firmware/edl。重建后须重新授权。
+重建时没有确认 9008 写入结果，请保持当前模式并保留 backups，不要重复清空。
 首次安装将自动匹配本机 AVB 委派与预签名记录。原厂公钥需另备匹配签名，包内没有私钥。
 已有单槽 ESP 如要保留自定义菜单，请选择「更新 macOS 内核」。先做只读预检。
 新装时可自定用户名、密码和数字 PIN。默认启用 OPD，首次进入桌面按提示允许辅助功能。
@@ -100,6 +106,8 @@ def runtime():
 
 def entries(with_charging=True, *, offline=False):
     result = {name:BASE/name for name in FILES}
+    for name in edl.verify_files():
+        result['firmware/edl/'+name] = edl.DIRECTORY/name
     message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '另将根镜像放入 root_image。'
     result['先读我.txt'] = START.format(root=message).encode('utf-8-sig')
     if not offline:
@@ -164,6 +172,9 @@ def smoke(bundle, keep=None):
         smoke_test = (BASE/'tests/gui_smoke.py').read_text(encoding='utf8')
         probe([str(base/'runtime/python.exe'),'-B','-X','utf8','-c',smoke_test],'UI OK')
         probe([str(base/'tools/openssl/openssl.exe'),'version'],'OpenSSL')
+        # Exercise the actual packaged gate without starting adb, switching modes or using any attached tablet.
+        gate_test = (BASE/'tests/portable_gate.py').read_text(encoding='utf8')
+        probe([str(base/'runtime/python.exe'),'-B','-X','utf8','-c',gate_test],'FDT GATE OK')
         synthetic = ("from enrollment import envelope,prepare_pages,open_pages; "
                      "from personalize import ADT,template; from layout import metadata; "
                      "doc=envelope(template()[ADT],'qa_user','portable-synthetic','001247'); "
@@ -221,7 +232,7 @@ def build(with_charging=True, *, offline=False, unpack=False):
     assets = release.inspect_assets()
     if not with_charging:
         assets.pop('charging',None)
-    manifest = dict(tool='1.1',tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
+    manifest = dict(tool='1.2',tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
                     assets=assets,python=sys.version.split()[0],
                     adsp_470=with_charging,included_root=offline,files={})
     with tempfile.TemporaryDirectory(dir=folder) as td:

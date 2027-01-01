@@ -28,7 +28,7 @@ DESCRIPTIONS = {
     'migrate':'从旧版 unixnu 迁移。核对原种子和 Data 绝对位置，仅在需要时裁剪日志预留区。',
     'update-uefi':'更新菜单、TBMEM、设备树与启动参数。保留 Android、macOS 内核及 Data。',
     'update-kernel':'只替换 A 槽预链接内核，保留现有菜单、动态内存应用、Android 和 Data。',
-    'fastboot-esp':'仅维护已有 ESP。在启动菜单进入 Bootloader Fastboot 后直接预检。请勿点击上方 TWRP 检测。',
+    'fastboot-esp':'写入从已授权 root 的 Android 开始，读出核心表和 ESP 后按提示手动切换至 Fastboot。',
     'restore-esp':'从本机最近一次纯 ESP 更新的备份目录恢复。自动核对设备、引导和分区表。',
     'resume':'核对同一设备的中断记录和磁盘状态。已完成的格式化不会再次执行。',
     'export-boot':'从本机 Android v4 引导链导出待签名文件与签名参数。不会写入平板。',
@@ -153,7 +153,7 @@ class AccountDialog:
 class Toolbox:
     def __init__(self, win):
         self.win = win
-        win.title('TB710FU 双系统工具箱')
+        win.title('TB710FU 双系统工具箱 1.2')
         win.configure(bg=BG)
         self.q = Queue()
         self.busy = False
@@ -167,7 +167,7 @@ class Toolbox:
         self.paths = {k:tk.StringVar(win) for k in ('root','avb_key','signed_boot','backup','charging','source','output')}
         self.ram = tk.StringVar(win,'12')
         self.scope = tk.StringVar(win,SCOPES[0])
-        self.summary = tk.StringVar(win,'尚未连接设备   ·   连接 A 槽 TWRP 或打开 GPT 备份后即可试算')
+        self.summary = tk.StringVar(win,'请先启动 A 槽 Android，允许 USB 调试并为 ADB Shell 授予 root 权限')
         self.stage = tk.StringVar(win,'等待操作')
         self.mode.trace_add('write',self._change_mode)
         self.gib.trace_add('write',self._preview)
@@ -200,8 +200,8 @@ class Toolbox:
         top.pack(fill='x')
         label(top,'TB710FU',size=15,bold=True,color=ACCENT).pack(side='left')
         label(top,'双系统工具箱',size=14,bold=True).pack(side='left',padx=(10,16))
-        label(top,'Android  +  macOS 27.3',size=10,color=SUB).pack(side='left')
-        self.connect_btn = button(top,'检测 TWRP 设备',self.detect,True)
+        label(top,'1.2   ·   Android  +  macOS 27.3',size=10,color=SUB).pack(side='left')
+        self.connect_btn = button(top,'检测 Android 设备',self.detect,True)
         self.connect_btn.pack(side='right')
         self.offline_btn = button(top,'读取 GPT 备份',self.open_gpt)
         self.offline_btn.pack(side='right',padx=9)
@@ -308,7 +308,7 @@ class Toolbox:
         self.text.configure(yscrollcommand=y.set)
         y.pack(side='right',fill='y')
         self.text.pack(fill='both',expand=True)
-        self._append('进入 A 槽 TWRP 后连接 USB，点击「检测设备」。也可从 GPT 备份离线试算。')
+        self._append('Android 须已 root，并为 ADB Shell（UID 2000）授权。无法读取 /sys/firmware/fdt 或核心表无效时停止一键刷机。')
 
     def _show_section(self,event):
         y, height = event.widget.winfo_y(), event.widget.winfo_height()
@@ -405,8 +405,8 @@ class Toolbox:
             self._file('source','本机 ESP 原件')
             self._file('backup','上次写入回执',True)
             self._scope(self._row())
-            label(self.form,'能完整回读时可留空。不能回读时，需提供同一台设备最后一次成功写入的镜像与回执。'
-                  '若之后改过 ESP，请用 TWRP 读取当前分区。',color=SUB,wraplength=620,
+            label(self.form,'仅在 Fastboot 只读预检且不支持回读时，才需要同机原件与回执。'
+                  '实际写入从 Android 重新读取 ESP，不以回执替代核心表。',color=SUB,wraplength=620,
                   justify='left',size=9).pack(fill='x',pady=5)
         elif key=='patch-esp':
             self._file('source','原 ESP 镜像')
@@ -420,7 +420,7 @@ class Toolbox:
             self._scope(self._row())
         elif key=='resume':
             self._file('root','根镜像新位置')
-            label(self.form,'仅在原根镜像移动后指定新位置。进入同一台平板的 A 槽 TWRP。',size=9,color=SUB).pack(fill='x')
+            label(self.form,'进入同一台平板的 A 槽 Android，重新授权 ADB Shell root。仅根镜像移动后需另选。',size=9,color=SUB).pack(fill='x')
         elif key in ('update-uefi','update-kernel','export-boot'):
             msg = ('生成未签名 boot_a 和签名参数，文件保存在本机备份目录。' if key=='export-boot'
                    else '自动备份原 ESP，核对 Android、Data 种子与分区位置。无需重新分区。')
@@ -508,7 +508,7 @@ class Toolbox:
                         if limit:
                             message += f'  可选 {MIN}–{limit[int(plan.formats_android)]} GiB。'
                     if plan.formats_android:
-                        message += '  将清空 Android 应用、照片和内部存储。'
+                        message += '  9008 将清空 Android。先安装驱动，重启后重新授权 root。'
                         color = RED
                     elif task=='install':
                         message += '  保留 Android，初始化 macOS。'
@@ -518,7 +518,7 @@ class Toolbox:
             except (ValueError,StopIteration) as exc:
                 message,color = str(exc),RED
                 if task in ('install','partition') and self.mode.get()==MODES['free'] and '保留 Android 上限' in message:
-                    message += '  若空间不足，备份数据后选择「清空并重建 Android」。'
+                    message += '  备份后可选择「清空并重建 Android」（需 9008）。'
             sizes = [target.user.size,target.mac.size if target.mac else 0,target.esp.size if target.esp else 0]
             space = (target.high+1-target.low)*BLOCK-sum(p.size for p in target.parts.values())
             sizes.append(max(0,space))
@@ -533,7 +533,7 @@ class Toolbox:
                                        f'ESP  {sizes[2]/MIB:.0f} MiB       未分配  {sizes[3]/GIB:.2f} GiB')
         if task=='resume':
             valid = True
-            message = '如主备 GPT 写入中断，可直接连接原设备并继续。'
+            message = '仅在原机 Android 下继续。9008 写入中断时不要强制重启或重复清空。'
         self.hint.configure(text=message,fg=color)
         online = bool(self.connected and valid) or task in ('resume','fastboot-esp')
         self.dry_btn.configure(state='normal' if not self.busy and online and task!='patch-esp' else 'disabled')
@@ -606,6 +606,9 @@ class Toolbox:
                     answer.put(ok)
                     self.stage.set('执行中' if ok else '已取消')
                 elif kind=='error':
+                    if '核心表' in value or 'root' in value:
+                        self.connected = self.g = None
+                        self.summary.set('未通过 Android 核心表验证，请检查 USB 调试和 ADB Shell root 后重新检测')
                     self._set_busy(False)
                     self._append('已停止  '+value)
                     self.stage.set('已停止，请查看记录')
@@ -617,7 +620,7 @@ class Toolbox:
                         serial,g,hw,info = value
                         self.connected = (serial,g.writes(),hw.ram_gib,hw.mpidrs)
                         self.g = g
-                        self.summary.set(f'{serial}   ·   A 槽   ·   {hw.ram_gib} GiB 内存   ·   {info["version"]}')
+                        self.summary.set(f'{serial}   ·   Android A   ·   {hw.ram_gib} GiB   ·   核心表已验证   ·   {info["version"]}')
                         self.ram.set(str(hw.ram_gib))
                         self.esp.set('自动')
                         self.mode.set(MODES['keep'] if g.mac else MODES['free'])
@@ -634,9 +637,9 @@ class Toolbox:
                             self.g = self.connected = None
                             self.summary.set('任务完成，下一次操作前请重新检测')
                             self._preview()
-                            tip = '分区回读通过，设备仍在 A 槽 TWRP。'
+                            tip = '分区回读通过，当前仍在 A 槽 Android。'
                             if self.task in ('install','resume','migrate'):
-                                tip += '\n\n从恢复环境重启后，建议先确认 Android 能启动，再从菜单选 macOS。' \
+                                tip += '\n\n下次重启建议先确认 Android 正常，再从菜单选 macOS。' \
                                        '安卓双启动未充分实测，请自行测试。'
                             if self.task=='install':
                                 tip += '\n\n首次登录若出现系统密码页，可用屏幕键盘。进入桌面后按提示允许 OPD 的辅助功能。'
@@ -648,7 +651,7 @@ class Toolbox:
 
     def detect(self):
         self.connected = self.g = None
-        self.summary.set('正在检查 A 槽与分区表')
+        self.summary.set('正在验证 A 槽 Android、ADB Shell root 和实时核心表')
         def work():
             device = Device()
             if jobs.pending(device.serial):
@@ -664,7 +667,7 @@ class Toolbox:
                 self._log('原厂 Android 内核 '+info['android_sha256'][:16])
                 self._log(signing_hint(info))
             return device.serial,g,hw,info
-        self.summary.set('待检测 · 仅连接一台 A 槽 TWRP 设备')
+        self.summary.set('仅连接一台 Android 设备，按平板提示向 ADB Shell 授予 root 权限')
         self._launch(work)
 
     def open_gpt(self):
@@ -706,13 +709,14 @@ class Toolbox:
         if self.busy:
             return
         if self.task=='fastboot-esp':
-            from fastboot_esp import Fastboot, update
+            from fastboot_esp import maintain as run_fastboot
             source, backup = self._path('source'), self._path('backup')
+            expected_serial = self.connected[0] if apply and self.connected else None
             scope = self.scope.get()
             self.connected = self.g = None
-            self.summary.set('请重新检测 TWRP 设备')
+            self.summary.set('请从已授权 root 的 Android 开始写入。单独进入 Fastboot 仅可预检。')
             def maintain():
-                result = update(Fastboot(),source=source,backup=backup,apply=apply,
+                result = run_fastboot(expected_serial,source=source,backup=backup,apply=apply,
                                 kernel=scope==SCOPES[2],kernel_only=scope==SCOPES[1],
                                 confirm=self._confirm,log=self._log)
                 if not result['written']:

@@ -93,14 +93,19 @@ class FastbootTests(unittest.TestCase):
     def test_flash_success_requires_both_lines(self):
         fake = object.__new__(fb.Fastboot)
         fake.serial = SERIAL
-        with TemporaryDirectory() as tmp, patch.object(fb,'identify',return_value=SERIAL):
+        binding = (SERIAL,object())
+        with TemporaryDirectory() as tmp, patch.object(fb,'identify',return_value=SERIAL), \
+                patch.object(fb,'check_cores'):
             path = Path(tmp)/'esp.img'
             path.write_bytes(b'fixture')
             send = "Sending 'esp' (523264 KB)   OKAY [ 1s]\n"
             write = "Writing 'esp'               OKAY [ 0.2s]\n"
             with patch.object(fake,'_send',return_value=(0,send+write)) as proc:
-                self.assertEqual(fake.flash(path,digest(path)),sha((send+write).encode()))
+                with self.assertRaisesRegex(ValueError,'核心表'):
+                    fake.flash(path,digest(path))
+                proc.assert_not_called()
+                self.assertEqual(fake.flash(path,digest(path),binding=binding),sha((send+write).encode()))
                 proc.assert_called_once_with('flash','esp',path)
             for rc,out in [(1,send+write),(0,send),(0,write),(0,send+write+"Writing 'boot_a' OKAY")]:
                 with patch.object(fake,'_send',return_value=(rc,out)),self.assertRaises(ValueError):
-                    fake.flash(path,digest(path))
+                    fake.flash(path,digest(path),binding=binding)

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 import struct
+import edl
 from uuid import UUID
 import zlib
 
@@ -59,6 +60,8 @@ class Disk(Offline):
         self.old_files = {}
         self.userdata = f2fs(g.user.blocks,b'1'*16)
         self.written = set()
+        self.unit = self.serial.encode().ljust(B,b'\0')
+        self.erased = set()
 
     def verify(self):
         pass
@@ -105,18 +108,28 @@ class Disk(Offline):
         assert before.writes()==self.g.writes()
         assert self.boot_ready
 
-    def format_support(self,g):
-        assert g.writes()==self.g.writes()
+    def userdata_node(self,g):
+        return self.part('userdata',g.user)
+
+    def factory_id(self,g):
+        return edl.unit_record(g,self.serial,self.unit.ljust(8192*B,b'\0'))
+
+    @contextmanager
+    def edl_session(self,plan,unit,log):
+        assert plan.formats_android
+        self.event('edl')
+        yield VirtualPort(self,plan)
+
+    def wait_android(self,expected,log,*,reset=False):
+        assert reset and self.g.writes()==expected.writes()
+        self.event('authorized')
+        return self
 
     def remap(self,expected,allow_reboot,log):
         self.g = self.snapshot()
         assert self.g.writes() == expected.writes()
         self.event('remap')
         return self
-
-    def format_android(self,g):
-        self.userdata = f2fs(g.user.blocks,b'2'*16)
-        self.event('format')
 
     def event(self,kind):
         self.trace.append(kind)
@@ -126,6 +139,7 @@ class Disk(Offline):
 
     @contextmanager
     def writer(self,directory,g,*,gpt_only=False,boot=False):
+        assert g.user==self.g.user, 'Android may not move the userdata boundary'
         def write(name,pos,data):
             assert len(data)%B==0
             if gpt_only:
@@ -148,3 +162,36 @@ class Disk(Offline):
                     self.chunk_count += 1
                 self.event(name+'-'+str(pos))
         yield write
+
+
+class VirtualPort:
+    """The rebuild's offline LUN0. Crucially, there is no connection to ADB or a physical COM port."""
+    def __init__(self, disk, plan):
+        self.d,self.p = disk,plan
+        self.wipe = {plan.before.user.first,plan.before.parts['metadata'].first}
+
+    def read(self,pos,count):
+        if (pos,count)==(904,1):
+            return self.d.unit
+        if pos in self.d.erased:
+            assert count==edl.SECTORS
+            return bytes(edl.RESET_SIZE)
+        return self.d.read(pos,count)
+
+    def write(self,pos,data):
+        if pos in self.wipe:
+            assert pos not in self.d.erased and data==bytes(edl.RESET_SIZE)
+            self.d.erased.add(pos)
+            self.d.event('erase-'+str(pos))
+            return
+        assert self.d.erased==self.wipe and (pos,data) in self.p.after.writes()
+        offset = pos if pos<34 else pos-self.d.total+34
+        raw = self.d.front if pos<34 else self.d.back
+        raw[offset*B:offset*B+len(data)] = data
+        self.d.event('gpt-'+str(pos))
+
+    def reset(self):
+        self.d.g = self.d.snapshot()
+        assert self.d.g.writes()==self.p.after.writes()
+        self.d.userdata = f2fs(self.d.g.user.blocks,b'2'*16)
+        self.d.event('format')

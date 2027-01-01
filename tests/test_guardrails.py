@@ -91,10 +91,10 @@ class TransportGuards(unittest.TestCase):
     def test_slot_must_be_unambiguous(self):
         d = object.__new__(transport.Device)
         props = {'getprop ro.product.model':'Lenovo TB710FU', 'getprop ro.product.device':'TB710FU',
-                 'id -u':'0','getprop ro.twrp.version':'3.7','getprop ro.bootmode':'recovery',
-                 'command -v twrp':'/sbin/twrp','bootctl get-current-slot 2>/dev/null || true':'1',
+                 'id -u':'0','getprop sys.boot_completed':'1','getprop ro.bootmode':'unknown',
+                 'bootctl get-current-slot 2>/dev/null || true':'1',
                  'getprop ro.boot.slot_suffix':'_a'}
-        d.sh = lambda cmd:props[cmd]
+        d.sh = d._plain = lambda cmd:props[cmd]
         with self.assertRaisesRegex(ValueError,'A 槽'):
             d.verify()
         props['getprop ro.product.model'] = 'Lenovo TB710FUX'
@@ -111,15 +111,13 @@ class TransportGuards(unittest.TestCase):
                  'blockdev --getro /dev/block/sda14':'0', mount:'1 0 0:1 / / rw'}
         d = object.__new__(transport.Device)
         d.sh = lambda cmd:props[cmd]
-        d.idle('sda14',userdata=True)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError,'活动映射'):
             d.idle('sda14')
-        props[mount] += '\n5 1 250:6 / /data rw'
-        with self.assertRaises(ValueError):
-            d.idle('sda14',userdata=True)
-        props['ls -A '+base+'dm-6/slaves'] = 'sda14 sda15'
-        with self.assertRaises(ValueError):
-            d.idle('sda14',userdata=True)
+        props['ls -A '+base+'sda14/holders']=''
+        d.idle('sda14')
+        props[mount] += '\n5 1 8:14 / /data rw'
+        with self.assertRaisesRegex(ValueError,'已挂载'):
+            d.idle('sda14')
 
     def test_private_data_page_uses_binary_stdin(self):
         d = object.__new__(transport.Device)
@@ -127,7 +125,11 @@ class TransportGuards(unittest.TestCase):
         d.part = lambda *args,**kw: '/dev/block/sda15'
         page = bytes(range(256))*16
         g = table().propose(32,'rebuild').after
-        d.sh = lambda cmd,**kwargs: transport.sha(page) if cmd.startswith('sha256sum') else '/tmp/ux.X0aBc815'
+        from types import SimpleNamespace
+        d.hardware = lambda: SimpleNamespace(fdt_sha256='a'*64)
+        reply = 'a'*64+'  /sys/firmware/fdt\n'+transport.sha(page)+'  /dev/ux.X0aBc815/block'
+        d.sh = lambda cmd,**kwargs: (reply if cmd.startswith('sha256sum') else
+                                     '0:700' if cmd.startswith('stat ') else '/dev/ux.X0aBc815')
         d.read = lambda *args: page
         with TemporaryDirectory() as tmp, patch('transport.subprocess.run') as send:
             send.return_value.returncode = 0
@@ -141,8 +143,11 @@ class TransportGuards(unittest.TestCase):
 
     def test_device_allowlist_and_ranges(self):
         d = object.__new__(transport.Device)
-        d.sh = lambda cmd,**kwargs:'/tmp/ux.X0aBc815'
+        d.sh = lambda cmd,**kwargs:'0:700' if cmd.startswith('stat ') else '/dev/ux.X0aBc815'
+        d.hardware = lambda: None
+        d.part = lambda *args: None
         g = table().propose(32,'rebuild').after
+        d.total = g.total
         with TemporaryDirectory() as tmp, patch('transport.run') as adb:
             folder = Path(tmp)
             with d.writer(folder,g) as write:

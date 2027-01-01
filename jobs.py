@@ -1,4 +1,4 @@
-"""Bounded, resumable TWRP transactions. All payloads must already have passed preflight."""
+"""Bounded, resumable Android transactions. All payloads must already have passed preflight."""
 from datetime import datetime
 from contextlib import contextmanager
 import tempfile
@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import time
 
+import edl
 import enrollment
 from gpt import GPT, Plan
 from layout import BLOCK, MIB, ROOT_BYTES, ROOT_SHA, digest, require
@@ -15,7 +16,7 @@ from rootfs import Root, sha
 from transport import BASE, DISK, SERIAL, SIZES, f2fs_uuid
 
 BACKUPS = BASE/'backups'
-PHASES = ('gpt', 'remap', 'format', 'formatting', 'root', 'data', 'esp', 'boot', 'verify', 'done')
+PHASES = ('gpt', 'remap', 'edl', 'edl-writing', 'android', 'root', 'data', 'esp', 'boot', 'verify', 'done')
 ACTIONS = ('install','migrate','partition','update-uefi','update-kernel','restore-esp')
 
 
@@ -65,7 +66,7 @@ def pending(serial, base=BACKUPS):
     found = []
     for path in (base/serial).glob('esp-*/state.json'):
         record = json.loads(path.read_bytes())
-        if record['phase'] in PHASES[:-1]:
+        if record['phase'] not in ('ready','staging','done'):
             found.append(path.parent)
     require(len(found) <= 1, '有多份未完成记录，请核对备份目录')
     return found[0] if found else None
@@ -99,7 +100,8 @@ class Job:
     def new(cls, folder, device, hw, action, plan, options, log):
         require(action in ACTIONS and SERIAL.fullmatch(device.serial), '任务或设备标识错误')
         folder.mkdir(parents=True, exist_ok=False)
-        state = dict(version=1, serial=device.serial, ram=hw.ram_gib, cpus=list(hw.mpidrs),
+        state = dict(version=2, serial=device.serial, ram=hw.ram_gib, cpus=list(hw.mpidrs),
+                     fdt_sha256=hw.fdt_sha256,
                      total=plan.before.total, action=action, phase='staging', hashes={},
                      options=options, root_write=False, chunk_mib=64)
         job = cls(folder,state,plan,log)
@@ -112,8 +114,9 @@ class Job:
     def open(cls, directory, log=print):
         folder = Path(directory)
         state = json.loads((folder/'state.json').read_bytes())
-        require(state['version']==1 and state['action'] in ACTIONS and state['phase'] in PHASES,
-                '任务不完整或版本不匹配')
+        require((state['version']==2 or (state['version']==1 and state['phase']=='done'))
+                and state['action'] in ACTIONS and state['phase'] in PHASES,
+                '任务不完整或版本不匹配。旧版未完成任务请用原版核对，禁止跨版本续写')
         job = cls(folder,state,None,log)
         job.verify_files()
         old,new = [GPT(state['total'],*(job.get(f'{prefix}-{side}.bin') for side in ('main','backup')))
@@ -162,7 +165,8 @@ class Job:
         require(self.s['serial'] == d.serial and self.s['total'] == d.total, '设备与备份不符')
         d.verify()
         hw = d.hardware()
-        require((hw.ram_gib, list(hw.mpidrs)) == (self.s['ram'],self.s['cpus']), '设备硬件与原任务不一致')
+        require(hw.fdt_sha256 and (hw.ram_gib,list(hw.mpidrs))==(self.s['ram'],self.s['cpus']),
+                'Android 核心表或内存与原任务不一致，已停止一键刷机')
         status = d.status()
         require(status['active'] and status['successful'] and not status['unbootable'], 'A 槽状态发生变化')
 
@@ -183,6 +187,7 @@ class Job:
 
     def _partition(self, d):
         p = self.plan
+        require(not p.formats_android, '禁止在 Android 运行时调整 userdata 边界')
         remaining = self._gpt_state(d)
         if remaining:
             require(p.changed and self.s['phase']=='gpt', '磁盘恢复到了其他版本')
@@ -196,9 +201,14 @@ class Job:
             self.record('remap')
         if self.s['phase']=='remap':
             if p.changed:
-                d = d.remap(p.after,self.s['options']['reboot'],self.log)
+                # If a reboot reply is lost, the next invocation verifies mappings, never reboots again.
+                auto = self.s['options']['reboot'] and not self.s.get('remap_started')
+                self.s['remap_started'] = True
+                self.record('remap')
+                d = d.remap(p.after,auto,self.log)
                 self.bind(d)
-            self.record('format')
+                self._check_original(d)
+            self.record('root')
         return d
 
     def _check_layout(self, d):
@@ -206,20 +216,30 @@ class Job:
         require(d.snapshot().writes() == g.writes(), '实际 GPT 与确认方案不符，已停止')
         d.preflight(g,g)
 
-    def _format(self, d):
-        g = self.plan.after
-        if self.plan.formats_android:
-            if self.s['phase'] == 'format':
-                d.format_support(g)
-                self.log('按已确认的方案重建 Android F2FS')
-                self.record('formatting')
-                d.format_android(g)
-            # A lost reply after Format Data must never trigger a second format.
-            new_id = f2fs_uuid(d,g)
-            require(new_id and new_id != self.s['old_uuid'],
-                    '尚未核实新的 F2FS 双超级块。请保持 TWRP，确认 Format Data 结果，工具不会重复格式化')
-            self.s['formatted_uuid'] = new_id
+    def _rebuild(self,d):
+        s,p = self.s,self.plan
+        require(p.formats_android and p.mode=='rebuild' and s['action'] in ('partition','install'),
+                '9008 只用于已确认的重建任务')
+        if s['phase']=='edl':
+            d.preflight(p.before,p.after)
+            require(d.snapshot().raw==p.before.raw and f2fs_uuid(d,p.before)==s['old_uuid']
+                    and d.factory_id(p.before)==s['unit_record'],
+                    '重建前设备、GPT 或 Android 文件系统变化')
+            with d.edl_session(p,s['unit_record'],self.log) as channel:
+                edl.rebuild(channel,p,s['unit_record'],self.record,self.log)
+            d = d.wait_android(p.after,self.log,reset=True)
+        # A lost response is resolved only from the new Android mapping. Do not repeat a wipe.
+        require(s['phase'] in ('android','edl-writing'), '9008 检查点不匹配')
+        self.bind(d)
+        self._check_layout(d)
+        self._check_original(d)
+        require(d.factory_id(p.after)==s['unit_record'], 'Android 重启后出厂设备标识不符')
+        new_id = f2fs_uuid(d,p.after)
+        require(new_id and new_id!=s['old_uuid'],
+                '尚未验证新 Android F2FS 双超级块和 UUID。禁止自动重复清空，请核对重建结果')
+        s['formatted_uuid'] = new_id
         self.record('root')
+        return d
 
     def _check_original(self, d):
         phase = self.s['phase']
@@ -232,7 +252,7 @@ class Job:
         if phase in ('boot','verify') and 'boot-new.img' in self.s['hashes']:
             valid_boot.add(self.s['hashes']['boot-new.img'])
         require(d.hash_blocks(d.part('boot_a'),0,SIZES['boot_a']//BLOCK) in valid_boot,
-                'boot_a 与原件及计划结果不符，请保持 TWRP 并核对备份')
+                'boot_a 与原件及计划结果不符，请勿重启，请核对备份')
         if 'boot-new.img' in self.s['hashes']:
             for name in ('vbmeta_a','init_boot_a','vendor_boot_a','dtbo_a'):
                 require(d.hash_blocks(d.part(name),0,SIZES[name]//BLOCK)==self.s['hashes'][name+'.img'],
@@ -345,7 +365,7 @@ class Job:
             return
         # Keep the old ESP BPB and FAT until all tail chunks are on disk. Boot is published last.
         chunk = size if is_boot else self.s['chunk_mib']*MIB
-        require(d.tmp_free()*MIB >= chunk+16*MIB, 'TWRP 临时空间不足，请释放空间后继续任务')
+        require(d.tmp_free()*MIB >= chunk+16*MIB, 'Android 内存盘空间不足，请释放空间后继续任务')
         with blob.open('rb') as f, d.writer(self.folder,g,boot=is_boot) as write:
             offsets = list(range(0,size,chunk))
             for i, start in enumerate(offsets[1:]+offsets[:1],1):
@@ -372,7 +392,13 @@ class Job:
                     and 'data-new.bin' not in s['hashes'], 'ESP 维护任务包含计划外操作')
         require(not s['root_write'] or s['action']=='install', '非安装任务不能写入根镜像')
         require(not p.formats_android or s['action'] in ('partition','install'), '迁移或更新不能重建 Android')
-        require(not p.formats_android or 'old_uuid' in s, '重建前缺少原 F2FS 记录')
+        require(not p.formats_android or (s.get('old_uuid') and s.get('unit_record')),
+                '重建前缺少原 F2FS 记录或同机标识')
+        if s['phase'] in ('edl','edl-writing','android'):
+            require(p.formats_android, '此任务不能进入 9008')
+        if p.formats_android and s['phase'] in PHASES[PHASES.index('root'):]:
+            require(s.get('formatted_uuid') and f2fs_uuid(d,p.after)==s['formatted_uuid']
+                    and d.factory_id(p.after)==s['unit_record'], '重建后的文件系统或设备标识变化')
         if 'boot-new.img' in s['hashes']:
             require(s['action'] in ('install','migrate') and 'esp-new.img' in s['hashes'],
                     '未完成 ESP 准备，拒绝写入 boot_a')
@@ -383,12 +409,12 @@ class Job:
         if resume and s['phase']=='esp' and {'esp-before.img','esp-new.img'}<=s['hashes'].keys():
             self._check_esp_resume(d)
         if not resume:
-            self.record('gpt')
+            self.record('edl' if p.formats_android else 'gpt')
         if s['phase'] in ('gpt','remap'):
             d = self._partition(d)
+        elif s['phase'] in ('edl','edl-writing','android'):
+            d = self._rebuild(d)
         self._check_layout(d)
-        if s['phase'] in ('format','formatting'):
-            self._format(d)
         if s['phase']=='root':
             self._write_root(d)
         if s['phase']=='data':
@@ -425,7 +451,7 @@ class Job:
                 (self.folder/enrollment.JOB_FILE).unlink(missing_ok=True)
             except OSError:
                 self.log('已完成，受 Windows 账户保护的临时文件被占用，可稍后移除 enrollment.dpapi')
-        self.log('已按计划完成并通过回读。保持 A 槽，未发起系统重启。')
+        self.log('已按计划完成并通过回读。保持 A 槽，当前停留在 Android。')
         if 'account' in s:
             self.log('新装已配置 OPD。首次开机可用屏幕键盘输入系统密码，进入桌面后按提示允许辅助功能。')
 

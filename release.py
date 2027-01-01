@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 
 import bootchain
+import edl
 import companion
 import firmware
 import tablet
@@ -25,6 +26,9 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
                       menu_profile='USB7',
                       display_opd=dict(pr=142, head='c73016dde1a7b930baf114d082b15709ea687c27',
                                        compared_changes=15, binary_source='local A-slot build'))
+        result['transport'] = dict(cpu='/sys/firmware/fdt',android='adb shell su -c',
+                                   edl='rebuild-only',components=edl.verify_files())
+        log('Android root 核心表检测，9008 重建工具、引导与离线驱动文件已核对')
         records = bootchain.signature_catalog()
         if records:
             require(len(records)==5 and all(set(entries)=={'8','12'} for entries in records.values()),
@@ -72,7 +76,7 @@ def verify_folder(folder=firmware.BASE):
     """Check every shipped byte, ignoring the user's later images and local backups."""
     folder = Path(folder).resolve()
     manifest = json.loads((folder/'manifest.json').read_bytes())
-    require(manifest['uefi']==firmware.MAINLINE and manifest['menu_commit']==firmware.MENU_COMMIT
+    require(manifest.get('tool')=='1.2' and manifest['uefi']==firmware.MAINLINE and manifest['menu_commit']==firmware.MENU_COMMIT
             and manifest['included_root']==('root_image/unixnu_minimal.apfs.zst' in manifest['files'])
             and manifest['assets']==inspect_assets(log=lambda _:None),
             '组件版本与发布清单不符')

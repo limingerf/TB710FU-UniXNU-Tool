@@ -1,0 +1,20 @@
+# Local device backups (contain device serial numbers and personal partition dumps)
+backups/
+
+# Generated release archives
+dist/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Large images exceeding GitHub's 100 MB per-file limit
+images/unixnu_minimal.apfs.zst
+uefi-build/*.img
+
+# Temporary / local files
+*.partial
+*.tmp
+root_image/*.zst
+root_image/*.img

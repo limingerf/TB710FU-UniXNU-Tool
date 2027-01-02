@@ -4,7 +4,7 @@
 
 ## 1.3 的 TWRP 和解锁检查
 
-- 基线为已合并的 [工具箱 #2](https://github.com/limingerf/TB710FU-UniXNU-Tool/pull/2)（`8b7ca5ef`）。[UEFI 主线合并 #14](https://github.com/limingerf/unixnu-tb710uefi/commit/491fc4ac76a79c322223f5ee324ef7a8cd95bd7f) 与菜单源码 `7977ea64` 的完整 Git 树同为 `06226e892c2b850caa7b5ccf7133449a8b563e5d`。
+- 工具箱以 [#2 的合并提交 `8b7ca5ef`](https://github.com/limingerf/TB710FU-UniXNU-Tool/commit/8b7ca5efb4e57bb5958abd225691061ff15b8ec0) 为基线。[UEFI PR #15](https://github.com/limingerf/unixnu-tb710uefi/pull/15) 的[修复提交 `cdb24c22`](https://github.com/imisslc2016/unixnu-tb710uefi/commit/cdb24c22695bb7abe3a8ddc663c53ec4717a076f)直接基于 `491fc4ac`，其 Git 树与 GitHub 试合并 `844be861` 一致，均为 `58c81b614eb71107d395c5492447f3a72077b5e3`。
 - [TWRP v1.0.0](TWRP.md) 发布包 SHA-256、镜像 SHA-256、Android v4 头、100 MiB 容量、Recovery 哈希描述符和 AVB 签名均通过。解析出 1,342 个 ramdisk 条目。用原平台二进制、原始元数据及设备仓库 490 个文件和 `recovery.fstab` 重建，LZ4 和 76,873,728 字节的签名覆盖区匹配。组装后的镜像与发布件逐字节一致。
 - 确认 ramdisk 有 `adbd`、`twrp`、`sh`、`bootctl`、`blockdev`、`dd` 和 `sha256sum`。镜像不含内核。未实测 Recovery 能否启动、ADB 是否直接提供 UID 0，或所配内核是否导出有效 FDT。
 - 模拟已锁定、无法确定解锁状态、错误槽位、存在 ESP、取消、确认时设备或分区变化、回读不完整、写入确认异常、同版跳过、支持和不支持回读，以及重启后缺少 FDT。Android root 和 TWRP 各自模拟 8 个写入入口，锁定和缺失 FDT 共 32 种拦截用例。准备 TWRP 只能操作 `recovery_a`，双系统任务不会在读取核心表失败后调用它。
@@ -17,9 +17,9 @@
 | --- | --- |
 | 上游工具 | [78b19c2d](https://github.com/limingerf/TB710FU-UniXNU-Tool/commit/78b19c2d03f1fa896d3ecf3cc009abaf20f7e7bc) |
 | UEFI | [主线 469ee3a6](https://github.com/limingerf/unixnu-tb710uefi/commit/469ee3a671ba3ff91cfb29743c3aeb70a7b85d06) 的树与已合入的 `0eb37e75` 相同，均为 `db65e099845076db3a8f80d8a7d56977b6478e5a`。单槽载体沿用主线，菜单单独按下行的版本匹配 |
-| USB7 菜单 | [PR #14](https://github.com/limingerf/unixnu-tb710uefi/pull/14) 的 `7977ea64` 相对 `fcf7f56b` 仅修改文档。8 / 12 GiB 各自核对 155 个构建输入。原件摘要前缀 `e22e122e` / `2f8e8a15`，仅移除 CodeView 绝对路径后为 `2e0c9c1c` / `63bc2aee` |
+| USB8 修复版菜单 | 8 / 12 GiB 各核对 155 个构建输入。与 USB7 相比，仅 `Tb710fuMenu.c` 变化。两档原件 SHA-256 前缀依次为 `a764829e` / `e1d52ca8`，仅移除 CodeView 绝对路径后为 `b918de5d` / `aa2e8a5e` |
 | 固件构建 | EDK2 `cfb93724`、Mu `66421cb7`、DarwinBoot `65b337aa`、UniXNU `0c1bac3d`。CLANGPDB 的生成配置加 `/PDBALTPATH:$(BASE_NAME).pdb`，不含本机调试目录。主线校验器复核两套固件，各 48 行内存表、55 个模块 |
-| EFI 应用 | 已匹配 USB7 的 12 GiB 实机 ESP 副本做菜单和内核联合更新后，整件仍为 `6a618b04`。旧 pl585b 副本仅换 `MENU.EFI`，Android、充电固件、内核、内存应用、配置、设备树和 Data 种子与留存件相同 |
+| EFI 应用 | 用 12 GiB USB7 留存副本 `6a618b04` 离线更新，13 个文件中仅 `MENU.EFI` 变化，输出为 `6681970e`。重复更新它和已匹配 USB8 的原构建副本 `401e91d6`，两份整件均逐字节不变。仅更新内核保留旧菜单，选错内存档位会停止 |
 | 内核 | `78ba3cdecce0c530e95e9b9d9d9c64853533768e`，预链接 SHA-256 `df5a7e9224064d01ab6090fa079b20772227c18c73786fa3ca6757d6e384184d`，与独立的预链接文件和 pl585b ESP 解压内容一致 |
 | OPD | `0b148075d6b8469d8d907352f48ca58a08876c90`，主程序 `d94c328f19b355d3a99af40a29dd3924b1a6fce434be3cf7ecd3bab1d8d7c642`。与 ui584c 安装回执一致。使用该源码树的标准安装脚本和启动项，应用 ZIP 原样保留 |
 | Android | 6 份本地联想备份均按上游 Android v4 规则解析。445 / 447 / 454 / 470 的 Image 长度 `0x21C9A00`，495 / 519 为 `0x21FBA00`。本机 470 原件、pl582 与 pl585b 的 Image 均为 `c15f065a81209c0e792f64805565a0817fc468d5c065c5cab15d48711ef87476`。一致性只覆盖内核，不代表不同版本的整套分区可混刷 |
@@ -49,7 +49,7 @@
 - 本机 pl582 旧 ESP 离线升级只替换内核，独立 FAT 读取器逐项比对，13 个文件与 pl585b 留存件相同。文件分配可能不同。对已更新的 pl585b 重新生成时，全 535,822,336 字节和原件一致。错选 8 GiB 被拒绝。
 - 在不同菜单的更新中模拟 USB 中断，按已写入块续跑。另测部分块写入、写入顺序反转和外部改动的拒绝路径。使用上次备份恢复后整张 ESP 与更新前逐字节一致。
 - Fastboot 只做模拟。校验 Bootloader 变量、维护模式下仅写 ESP、同机回执和断线时的错误处理。已覆盖支持整分区回读和明确不支持回读的两种分支。设备发送成功不等价于读回成功。
-- Windows 打包采用文件清单，排除旧 B 槽镜像、私钥、个人数据、设备日志及备份。在中文和空格路径解压，移除外部 Python 搜索路径后测试命令行和 10 个图形界面入口。压缩包中 `manifest.json` 列出工具箱本地提交、组件提交与文件 SHA-256。核对内置运行时创建和恢复虚构账户配置，另检查两个首启脚本语法并编译两段授权提示。两个包都不含个人平板的 FDT、出厂记录或签名密钥。
+- Windows 打包采用文件清单，排除旧 B 槽镜像、私钥、个人数据、设备日志及备份。在中文和空格路径解压，移除外部 Python 搜索路径后测试命令行和 11 个图形界面入口。压缩包中 `manifest.json` 列出工具箱本地提交、组件提交与文件 SHA-256。核对内置运行时创建和恢复虚构账户配置，另检查两个首启脚本语法并编译两段授权提示。两个包都不含个人平板的 FDT、出厂记录或签名密钥。
 
 ## 离线复验
 

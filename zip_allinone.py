@@ -38,7 +38,7 @@ FILES = (
     'tools/openssl/openssl.exe','tools/openssl/libcrypto-3-x64.dll','tools/openssl/libssl-3-x64.dll',
     'tools/openssl/libwinpthread-1.dll',
 )
-START = """TB710FU 双系统工具箱 1.3 · USB7   ·   Windows x64
+START = """TB710FU 双系统工具箱 1.3 · USB8   ·   Windows x64
 
 完整解压后双击「启动TB710FU工具箱.cmd」。只看容量可选择「读取 GPT 备份」。
 仅支持已经解锁 Bootloader 的 TB710FU A 槽。锁定或状态不明时停止。工具箱不会自动解锁。
@@ -53,7 +53,8 @@ START = """TB710FU 双系统工具箱 1.3 · USB7   ·   Windows x64
 首次安装将自动匹配本机 AVB 委派与预签名记录。原厂公钥需另备匹配签名，包内没有私钥。
 已有单槽 ESP 如要保留自定义菜单，请选择「更新 macOS 内核」。先做只读预检。
 新装时可自定用户名、密码和数字 PIN。默认启用 OPD，首次进入桌面按提示允许辅助功能。
-USB7 已含实时电量与充电页返回。安卓双启动未充分实测，请自行测试。
+USB8 修复版已更新 Android 交接前的 USB 停机检查。已有单槽 ESP 请选择「更新 ESP 引导」安装此修复。
+安卓双启动未充分实测，请自行测试。
 {root}使用方法和中断恢复步骤见 README.md。
 """
 HINT = """将原版 27.3 的 unixnu_minimal.apfs.zst、userdata-root.img 等文件放在这里。

@@ -27,7 +27,7 @@ DESCRIPTIONS = {
     'install':'自动安装 OPD 和平板优化。点击执行后可设置用户名、密码和触控 PIN。',
     'partition':'只准备分区。新 ESP 会初始化为 FAT32，已有 ESP 保留原文件。',
     'migrate':'从旧版 unixnu 迁移。核对原种子和 Data 绝对位置，仅在需要时裁剪日志预留区。',
-    'update-uefi':'更新菜单、TBMEM、设备树与启动参数。保留 Android、macOS 内核及 Data。',
+    'update-uefi':'更新 USB8 修复版菜单、TBMEM、设备树与启动参数。保留 Android、macOS 内核及 Data。',
     'update-kernel':'只替换 A 槽预链接内核，保留现有菜单、动态内存应用、Android 和 Data。',
     'twrp-install':'仅用于还没有单槽 ESP、已解锁且 A 槽仍是 Android 内核的 TB710FU。已能进入 TWRP 可直接在右上角选择 TWRP 检测。',
     'fastboot-esp':'从右上角选择的 ADB 环境开始，读出核心表和 ESP 后按提示手动切换至 Fastboot。',
@@ -38,7 +38,7 @@ DESCRIPTIONS = {
 }
 LABELS = {**TITLES, 'twrp-install':'无 root 安装 TWRP', 'patch-esp':'离线更新 ESP', 'fastboot-esp':'Fastboot 更新 ESP'}
 ACTIONS_LABEL = ('安装与分区','ESP 维护','恢复与离线')
-SCOPES = ('仅更新 USB7 引导','只更新 macOS 内核','更新 USB7 引导和内核')
+SCOPES = ('仅更新 USB8 引导','只更新 macOS 内核','更新 USB8 引导和内核')
 
 
 def label(parent, text='', *, size=10, color=INK, bold=False, bg=None, **kw):
@@ -155,7 +155,7 @@ class AccountDialog:
 class Toolbox:
     def __init__(self, win):
         self.win = win
-        win.title('TB710FU 双系统工具箱 1.3')
+        win.title(f'TB710FU 双系统工具箱 1.3 · {firmware.MENU_PROFILE} 修复版')
         win.configure(bg=BG)
         self.q = Queue()
         self.busy = False
@@ -653,6 +653,7 @@ class Toolbox:
                         self.mode.set(MODES['keep'] if g.mac else MODES['free'])
                         if g.esp and g.mac and info['firmware']:
                             self._pick('update-kernel')
+                            self._append('如需安装 USB8 修复版，请选择「更新 ESP 引导」。只更新内核会保留原菜单。')
                         elif g.mac and not g.esp:
                             self._pick('migrate')
                         else:

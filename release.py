@@ -15,8 +15,8 @@ from rootfs import sha
 
 TOOL_BASE = '8b7ca5efb4e57bb5958abd225691061ff15b8ec0'
 UEFI_TREE = 'db65e099845076db3a8f80d8a7d56977b6478e5a'
-MENU_MERGE = '491fc4ac76a79c322223f5ee324ef7a8cd95bd7f'
-MENU_TREE = '06226e892c2b850caa7b5ccf7133449a8b563e5d'
+MENU_BASE = '491fc4ac76a79c322223f5ee324ef7a8cd95bd7f'
+MENU_TREE = '58c81b614eb71107d395c5492447f3a72077b5e3'
 
 
 def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
@@ -24,14 +24,15 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
     result = dict(tool_base=TOOL_BASE, profiles={}, template_files=len(template()))
     if official:
         result.update(uefi=firmware.MAINLINE, uefi_tree=UEFI_TREE,
-                      menu_commit=firmware.MENU_COMMIT, menu_tree=MENU_TREE, menu_merge=MENU_MERGE,
-                      menu_profile='USB7',
+                      menu_commit=firmware.MENU_COMMIT, menu_tree=MENU_TREE, menu_base=MENU_BASE,
+                      menu_profile=firmware.MENU_PROFILE, menu_pr=15,
                       display_opd=dict(pr=142, head='c73016dde1a7b930baf114d082b15709ea687c27',
                                        compared_changes=15, binary_source='local A-slot build'))
         result['transport'] = dict(cpu='/sys/firmware/fdt',android='adb shell su -c',
                                    twrp=twrp.inspect(),bootloader='unlocked-only',
                                    edl='rebuild-only',components=edl.verify_files())
         log('仅限已解锁设备。Android root 与 TWRP 核心表入口、v1.0.0 Recovery 签名、9008 重建工具与驱动已核对')
+        log(f'UEFI 修复版 {firmware.MENU_PROFILE} · 菜单 {firmware.MENU_COMMIT[:8]} · 单槽载体 {firmware.MAINLINE[:8]}')
         records = bootchain.signature_catalog()
         if records:
             require(len(records)==5 and all(set(entries)=={'8','12'} for entries in records.values()),
@@ -43,7 +44,7 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
         fw = firmware.Firmware.load(ram,folder)
         if official:
             require((sha(fw.fd),sha(fw.menu))==firmware.PROFILE_HASHES[ram] and sha(fw.app)==firmware.MEMORY_HASH,
-                    '固件与本次 USB7 版本不符')
+                    f'固件与本次 {firmware.MENU_PROFILE} 版本不符')
         result['profiles'][str(ram)] = dict(fd=sha(fw.fd),menu=sha(fw.menu),
                                            tbmem=sha(fw.app),shim=sha(fw.shim))
         log(f'{ram} GiB 的 A 槽固件、菜单与动态内存校验通过，菜单 {sha(fw.menu)[:12]}')

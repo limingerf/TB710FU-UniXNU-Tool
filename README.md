@@ -4,14 +4,14 @@ Windows x64 工具，适配联想 TB710FU 的 Android + macOS 27.3。双击 **�
 
 **Offline 完整包**已包含 27.3 根镜像、预装 OPD 的 Data 模板和运行环境。解压后在电脑端选择容量、设置账户和触控 PIN，核对本机序列号和清空范围后，工具自动执行分区、安装和回读。**只支持 Bootloader 已解锁的 A 槽设备。** 默认使用 Android root，无 root 时可在部署单槽 UEFI 前选用 [TWRP](TWRP.md)。首次部署 A 槽载体需要与本机匹配的已授权签名。源码与小型便携包所需文件见下文。
 
-**已有单槽双系统**请用 Android root 检测设备，再选「更新 ESP 引导」或「更新 macOS 内核」。只有全新安装会创建账户、配置 PIN 和初始化 Data。
+**已有单槽双系统要安装本次 UEFI 修复**，用精简包即可。在 Android root 下检测设备，选择「更新 ESP 引导」并先做只读预检。若已匹配上一版单槽配置，更新只改 `MENU.EFI`，无需重装、重新分区或刷入 TWRP。默认选中的「更新 macOS 内核」会保留旧菜单。
 
 | 随包组件 | 版本与用途 |
 | --- | --- |
 | [原工具](https://github.com/limingerf/TB710FU-UniXNU-Tool/tree/78b19c2d03f1fa896d3ecf3cc009abaf20f7e7bc) | 基于 `78b19c2d` 改造，保留原版脱敏账户、设备树、根策略等 7 份模板文件 |
 | [TWRP v1.0.0](https://github.com/WASDDestroy/android_device_TB710FU_recovery/releases/tag/v1.0.0) | WASDDestroy 的 TB710FU 原签名 Recovery。精简和完整包都带有，无需另行下载。仅在主动选择并确认后刷入 `recovery_a` |
 | [主线 UEFI](https://github.com/limingerf/unixnu-tb710uefi/tree/469ee3a671ba3ff91cfb29743c3aeb70a7b85d06) | `469ee3a6`，8 / 12 GiB，单槽 A，TBMEM 动态内存、Android 回引 |
-| [USB7 菜单](https://github.com/limingerf/unixnu-tb710uefi/pull/14) | `7977ea64` 已合并到主线 [`491fc4ac`](https://github.com/limingerf/unixnu-tb710uefi/commit/491fc4ac76a79c322223f5ee324ef7a8cd95bd7f)。充电页原地返回、实时电量、菜单就绪后计时 3 秒、交接前清理 USB 和 ADSP |
+| [USB8 修复版菜单](https://github.com/limingerf/unixnu-tb710uefi/pull/15) | [修复提交 `cdb24c22`](https://github.com/imisslc2016/unixnu-tb710uefi/commit/cdb24c22695bb7abe3a8ddc663c53ec4717a076f) 基于主线 [`491fc4ac`](https://github.com/limingerf/unixnu-tb710uefi/commit/491fc4ac76a79c322223f5ee324ef7a8cd95bd7f)。USB 总线复位后仍会核对控制器停机和剩余事件，再交接给 Android。保留实时电量、充电页原地返回和菜单就绪后 3 秒倒计时 |
 | macOS 内核 | A 槽 `pl585b`，`78ba3cde`，内层 UUID `D9BE5398-A968-39F8-926D-61F03C6E95C0`，16 KiB 页、32 MiB 对齐 |
 | [OPD 控制板](https://github.com/limingerf/UniXNU-tb710fu/pull/142) | 14 版 `ui584c`，`0b148075`，主程序摘要前缀 `d94c328f`。新装预置控制板、OPDUnlock、桌面键盘与小屏优化，另带旧桌面升级包 |
 | Android | [按上游规则](https://github.com/limingerf/unixnu-tb710uefi/blob/469ee3a671ba3ff91cfb29743c3aeb70a7b85d06/Scripts/prepare_esp.py)提取本机的原厂内核。已有 ESP 时保留本机 Android。不会给其他机器套用 470 引导镜像 |
@@ -52,7 +52,7 @@ Windows x64 工具，适配联想 TB710FU 的 Android + macOS 27.3。双击 **�
 | 旧版 B 槽工具装过 27.3，有 unixnu，尚无 ESP | 迁移旧版并保留 Data | 只读提取旧 `vendor_boot_b` 的种子、设备树和配套文件。核对根区、种子和 Data 绝对位置，换为 A 槽内核与菜单 |
 | 已有兼容 A 槽 ESP | 更新 ESP 引导 | 合并更新 MENU、TBMEM、ADT 和 unixnu.toml，保留原厂 Android、内核、账户、Data 和其他 ESP 文件 |
 | 已有 ESP，要升到当前内核 | 更新 macOS 内核 | 仅替换 `kernel.macho`，保留当前菜单、动态内存及其他文件。确认前会显示新旧内核摘要。旧版尚未完成内存适配时，先检查 ESP 引导 |
-| 已有完整 ESP，需用 Bootloader Fastboot | Fastboot 更新 ESP | 选择只更新内核、只更新 USB7 引导或两者。从 ADB 验证核心表后手动切换，仅允许写 `esp`，不切槽 |
+| 已有完整 ESP，需用 Bootloader Fastboot | Fastboot 更新 ESP | 选择只更新内核、只更新 USB8 引导或两者。从 ADB 验证核心表后手动切换，仅允许写 `esp`，不切槽 |
 | 最近一次纯 ESP 更新需要撤回 | 恢复上次 ESP | 选择对应的 `backups/序列号/esp-时间` 目录。必须是同一设备、相同 GPT 和引导，现有 ESP 与上次更新的结果一致 |
 | USB 中断、电脑退出或映射未重载 | 继续中断任务 | 从同一份工具箱找回检查点，重新核对设备和文件，已完成的块跳过。已有 ESP 的写入进度与原件和目标不相符时停止。若根镜像移过位置，可重新指定 |
 | 只想生成文件 | 导出待签名 boot_a / 离线更新 ESP | 第一项只向电脑导出本机签名请求。第二项无需连接设备，从完整 FAT32 副本生成 `esp.img` 和 `result.json`，不覆盖原件 |
@@ -62,7 +62,7 @@ Windows x64 工具，适配联想 TB710FU 的 Android + macOS 27.3。双击 **�
 1. 点「检测设备」，再选「安装 macOS」和所需容量。可先「只读预检」。直接点「准备执行」同样会做完整预检。
 2. 在一个窗口设置管理员用户名和系统密码。用户名默认 `tb710fu`，可换成 1–31 位小写字母、数字、下划线或连字符，以小写字母开头。系统密码至少 10 个字符，建议选择屏幕键盘可以直接输入的字符。
 3. 「用平板触控 PIN 登录和解锁」默认开启。选择开启时必须两次输入相同的 4–8 位数字，保留前导零。工具用 OPD 原有格式加密保存系统密码，仍可用系统密码登录。取消后不生成 PIN 配置，保留系统登录窗口与无障碍键盘。
-4. 核对实际写入范围和序列号。安装完成后仍留在 Android。下次重启建议先确认 Android 正常启动，再从菜单进入 macOS。**安卓双启动未充分实测，请自行测试。**
+4. 核对实际写入范围和序列号。安装结束后保持在当前的 Android 或 TWRP 环境。下次重启建议先确认 Android 正常启动，再从菜单进入 macOS。**安卓双启动未充分实测，请自行测试。**
 5. 首次开机由平板上的一次性任务校验签名、平台标识、登录服务和系统原设置备份，再调用 OPD 的启用命令。系统先显示密码页时，直接用[登录窗口的无障碍键盘](https://support.apple.com/zh-cn/guide/mac-help/mchlaa57f797/mac)输入系统密码。进入桌面后可在 OPD「电源与系统」检查触控锁屏。启用失败会保留系统密码入口。更改系统密码后同步更新 OPD 的凭据。
 6. 控制板随桌面启动。首次引导可直接打开「系统设置 → 隐私与安全性 → 辅助功能」。**请亲自允许 OPDTouchControl**，列表中没有时从「应用程序」添加。用手写笔时再确认蓝牙。个人设备需要用户确认[辅助功能权限](https://support.apple.com/zh-cn/guide/mac-help/mh43185/mac)，安装器不会改写隐私数据库。授权前可从屏幕边缘手动调出键盘。
 
@@ -103,7 +103,7 @@ Windows x64 工具，适配联想 TB710FU 的 Android + macOS 27.3。双击 **�
 
 ### 已有双系统的 Fastboot 维护
 
-通常直接选「更新 ESP 引导」或「更新 macOS 内核」。需要用 Fastboot 维护时，可只换内核、更新 USB7 引导或两者一起更新。已有单槽双系统默认只更新内核，保留当前菜单。确认窗口会列出实际更改的文件，一致时不写入。
+通常直接选「更新 ESP 引导」或「更新 macOS 内核」。需要用 Fastboot 维护时，可只换内核、更新 USB8 引导或两者一起更新。已有单槽双系统默认只更新内核，保留当前菜单。确认窗口会列出实际更改的文件，一致时不写入。
 
 - **准备执行**从已授权 root 的 Android 或已正常启动的 TWRP 开始。程序实时读取 FDT 和 ESP，核对 Data 头、Android 载体及分区布局，提示后手动进入同机 Bootloader Fastboot。进入后再按提示继续。程序核对序列号、`topaz_prc_wifi`、已解锁、A 槽、非 fastbootd、电量、4 KiB 逻辑块、分区容量与下载上限，最后单独确认写入。不会自动重启、写 GPT、替换 `boot_a` 或切槽。
 - 支持 `fetch esp` 时会与本次 ADB 回读结果比较，确认后再读一次，写后核对整张 ESP。明确不支持时只使用本次 ADB 读取的原件，完成后仅报告 Fastboot 确认的发送和写入结果。传输异常、设备变化或核对失败时停止，不自动重试。底稿与回执保存在 `backups/序列号/fastboot-时间`。
@@ -147,14 +147,14 @@ Windows x64 工具，适配联想 TB710FU 的 Android + macOS 27.3。双击 **�
 源码目录需 64 位 Python 3.11+ 和 Tk，构建 Windows 便携包使用带 Tcl/Tk 8.6 的 CPython 3.13。构建物、个人 ESP 和签名文件不进入版本库。源码打包先按 [TWRP 来源与核验](TWRP.md) 放好指定 ZIP，并自行准备本机有权使用的 9008 组件。将匹配的 `xbl_s_devprg_ns.melf`、`QSaharaServer.exe`、`fh_loader.exe`、`xerces-c_3_1.dll` 和 `QDLoader-9008.cab` 放在 `firmware/edl`，文件名和摘要见 [edl.py](edl.py)。这五项只随本地打包产物提供。导入前准备同次构建的 `verification.json`、`esp.img`、两套 `macos-esp-*gb` 固件和通过验证的 OPD 包。内置版本固定，其他构建可用 CLI 的 `--firmware` 显式选择独立目录。打包过程禁止混用其他构建。要重建预签名清单，在打包前运行 `python -B prepare_signatures.py --stock-zip <五份匹配的启动链 ZIP 路径>`。它仅处理原有委派与密钥一致的样本。可不生成清单，此时首次安装需要另配签名。
 
 ```powershell
-python -B import_assets.py --reference D:\build\TB710FU-pl585b-16KiB --artifacts D:\build\firmware --menus D:\build\usb7 --charging
+python -B import_assets.py --reference D:\build\TB710FU-pl585b-16KiB --artifacts D:\build\firmware --menus D:\build\usb8 --charging
 python -B companion.py --application D:\build\ui584c\OPDTouchControl.zip --source D:\src\tools\tb710fu-touch-suite\OPDTouchControl
 python -B -m unittest discover -v
 python -B -m tests.gui_smoke
 python -B zip_allinone.py
 ```
 
-打包前需先准备 [Data 模板](macOS/BUILD.md)。USB7 只覆盖对应内存规格的菜单，原签名输入保持不变。完整离线包另运行以下命令。目标根镜像与保留的解压目录须使用新路径。需要分盘保存时可将 `--unpack` 换成 `--unpack-to D:\Tools`，两种方案都会把 ZIP 保存在 `dist`。
+打包前需先准备 [Data 模板](macOS/BUILD.md)。USB8 只覆盖对应内存规格的菜单，原签名输入保持不变。完整离线包另运行以下命令。目标根镜像与保留的解压目录须使用新路径。需要分盘保存时可将 `--unpack` 换成 `--unpack-to D:\Tools`，两种方案都会把 ZIP 保存在 `dist`。
 
 ```powershell
 python -B build_root.py D:\images\userdata-root.img

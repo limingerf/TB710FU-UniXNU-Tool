@@ -7,14 +7,14 @@ import sys
 import enrollment
 from pathlib import Path
 
-from firmware import PROFILE
+from firmware import MENU_PROFILE, PROFILE
 from hardware_profile import HardwareInfo, disabled_for_mpidrs, parse_mpidrs_arg
 from layout import require
 from offline import Offline, offline_gpt, patch_esp
 from transport import Device, read_fdt
 from workflow import Options, TITLES, choose_plan, describe_plan, confirm_message, run_action
 
-VERSION = '27.3 · ESP 1.3'
+VERSION = f'27.3 · ESP 1.3 · {MENU_PROFILE}'
 
 
 def parser():

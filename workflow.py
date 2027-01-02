@@ -43,22 +43,23 @@ class Options:
     dry_run: bool = True
     username: str = 'tb710fu'
     enable_pin: bool = True
+    android_kernel: Path | None = None
 
 
 def inspect_boot(boot):
-    header, key, props, _ = bootchain.boot_info(boot)
+    header, key, props, body = bootchain.boot_info(boot)
     fingerprint = [v for k,v in props if k=='com.android.build.boot.fingerprint']
     info = dict(version=fingerprint[0].split('/')[-1].split(':')[0] if fingerprint else '未知',
                 rollback=header.rollback_index, signer=sha(key), firmware=False)
     if fingerprint and 'ZUXOS_' in fingerprint[0]:
         info['version'] = 'ZUXOS_'+fingerprint[0].split('ZUXOS_')[1].split(':')[0]
-    try:
-        _,image = bootchain.stock_inputs(boot)
-    except (ValueError, OSError):
+    if bootchain.carrier_fd(body) is not None:
         info['firmware'] = True  # Still needs resident() verification.
-    else:
-        info['android_sha256'] = sha(image)
-        info['preset'] = sha(boot) in bootchain.signature_catalog()
+        return info
+    _,image = bootchain.stock_inputs(body)
+    info['android_entry'],info['android_span'] = bootchain.android_ok(image)
+    info['android_sha256'] = sha(image)
+    info['preset'] = sha(boot) in bootchain.signature_catalog()
     return info
 
 
@@ -152,6 +153,8 @@ def confirm_message(job):
         result.append('首次进入桌面后按系统提示确认辅助功能授权')
     if 'data-preserve.bin' in s['hashes']:
         result.append('保留已核对的 macOS Data')
+    if s.get('separate_kernel'):
+        result.append('使用所选文件中的 Android 内核写入 ESP，SHA-256 前缀 '+s['android_sha256'][:16])
     if 'esp-new.img' in s['hashes']:
         if s['hashes'].get('esp-before.img') == s['hashes']['esp-new.img']:
             result.append('ESP 内容已一致，仅做回读核对')
@@ -185,11 +188,10 @@ def _existing_boot(d, job, fw, boot, opt, hw):
     job.s['resident_fd'] = bootchain.resident(boot,hw.ram_gib)
     path = job.folder/'esp-before.img'
     with espfs.volume(path) as fs:
-        android = fs.read(firmware.ANDROID,36*MIB)
-        bootchain.android_ok(android)
+        android = fs.read(firmware.ANDROID,firmware.ANDROID_LIMIT)
         require(f'TB710FU ESP macos {hw.ram_gib} GiB'.encode() in fs.read(firmware.MENU,8*MIB),
                 '已有 ESP 系统或内存规格不匹配')
-    job.log('已识别兼容 A 槽载体。保留 boot_a 及原厂 Android 内核 '+sha(android)[:16])
+    job.log('已识别兼容 A 槽载体。保留 boot_a 及 ESP 中的 Android 内核 '+sha(android)[:16])
     return android
 
 
@@ -200,11 +202,12 @@ def _fresh_boot(d, job, fw, boot, opt):
             parts[name] = d.read_part(name)
         job.put(name+'.img',parts[name])
     with tempfile.TemporaryDirectory(dir=job.folder) as temp:
-        android, signed = bootchain.prepare_boot(parts,fw,Path(temp),key=opt.avb_key,signed=opt.signed_boot)
+        android, signed = bootchain.prepare_boot(parts,fw,Path(temp),key=opt.avb_key,signed=opt.signed_boot,
+                                                 android_kernel=opt.android_kernel)
     require(signed is not None and d.tmp_free()>=112, '需要已签名的 boot_a 和至少 112 MiB 设备内存盘空间')
     d.part('boot_a',idle=True)
     job.put('boot-new.img',signed)
-    job.log(f'Android 原厂内核 {sha(android)[:16]}，新 boot_a 签名与现有链一致')
+    job.log(f'Android 内核 {sha(android)[:16]}，新 boot_a 签名与现有链一致')
     return android
 
 
@@ -271,6 +274,7 @@ def _check_backup(job, source, hw, fw):
 
 def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=None):
     require(opt.action in jobs.ACTIONS, '无效的写入操作')
+    require(not opt.android_kernel or opt.action in ('install','migrate'), '只有首次部署单槽 UEFI 才能指定 Android 内核')
     d = device
     g,hw,status = snapshot(d)
     if expected is not None:
@@ -346,12 +350,18 @@ def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=N
         fw = firmware.Firmware.load(hw.ram_gib,opt.firmware)
         log(f'已匹配 macOS + Android {hw.ram_gib} GiB，MENU {sha(fw.menu)[:10]}，TBMEM {sha(fw.app)[:10]}')
         if info['firmware']:
-            require(not opt.signed_boot and not opt.avb_key, '已安装 A 槽载体，更新不需要签名参数')
+            require(not opt.signed_boot and not opt.avb_key and not opt.android_kernel,
+                    '已安装 A 槽载体，维护时保留 Android 内核，不接受另选内核或签名参数')
             android = _existing_boot(d,job,fw,boot,opt,hw)
         else:
-            require(not updates, '当前 boot_a 是 Android 原厂内核，必须先完成单槽安装')
+            require(not updates, '当前 boot_a 是 Android 内核，必须先完成单槽安装')
             android = _fresh_boot(d,job,fw,boot,opt)
-        job.s['android_sha256'] = sha(android)
+        entry, span = firmware.android_handoff(android,job.s.get('resident_fd') or sha(fw.fd))
+        job.s.update(android_sha256=sha(android),android_entry=entry,android_span=span,
+                     separate_kernel=opt.android_kernel is not None)
+        log(f'Android ARM64 内核入口 +{entry}，预留 {span/MIB:.2f} MiB')
+        if opt.android_kernel:
+            log('已单独提取 Android 内核，启动头和签名仍按本机原始 boot_a 核对')
         if updates:
             with espfs.volume(original) as fs:
                 _preserve(d,job,fs.read(SEED),old_reserve)
@@ -404,8 +414,10 @@ def export_boot(device, opt, folder, log):
     hw = device.hardware()
     fw = firmware.Firmware.load(hw.ram_gib,opt.firmware)
     parts = {k:device.read_part(k) for k in SIZES}
-    hdr, pub, properties, _ = bootchain.verify_chain(parts['boot_a'], parts['vbmeta_a'],parts)
-    header, android = bootchain.stock_inputs(parts['boot_a'])
+    hdr, pub, properties, body = bootchain.verify_chain(parts['boot_a'], parts['vbmeta_a'],parts)
+    require(bootchain.carrier_fd(body) is None, '已安装单槽 UEFI，无需再次导出待签名载体')
+    header, android = bootchain.stock_inputs(body)
+    firmware.android_handoff(android,sha(fw.fd))
     image = bootchain.boot_image(header,fw.shim,fw.fd)
     bootchain.check_boot(image,header,fw.shim,fw.fd)
     record = dict(slot='a', signed=False, partition_bytes=SIZES['boot_a'], ram_gib=hw.ram_gib,
@@ -457,7 +469,7 @@ def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print
         if result['firmware']:
             log('常驻固件 '+bootchain.resident(boot,hw.ram_gib)[:16])
         else:
-            log('原厂 Android Image '+result['android_sha256'][:16])
+            log('Android Image '+result['android_sha256'][:16])
             log(signing_hint(result))
         return result
     require(not pending or opt.action=='resume','请先在同一台设备上继续未完成任务')
@@ -466,7 +478,7 @@ def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print
         return export_boot(device,opt,backups/serial/('sign-'+stamp),log)
     if opt.action=='resume':
         require(pending, '没有可继续的 ESP 任务')
-        require(not (opt.reset_macos or opt.signed_boot or opt.avb_key or opt.charging or opt.gib is not None
+        require(not (opt.reset_macos or opt.signed_boot or opt.avb_key or opt.charging or opt.android_kernel or opt.gib is not None
                      or opt.esp_mib is not None or opt.mode!='free' or opt.backup), '续跑不能更改原任务参数')
         job = jobs.Job.open(pending,log)
         job.bind(device)

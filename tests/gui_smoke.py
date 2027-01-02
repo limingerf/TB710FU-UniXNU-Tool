@@ -15,8 +15,11 @@ def smoke():
         app._pick(key)
         if key in ('install','migrate'):
             app._toggle()
-            assert len(app.advanced)==3
+            assert len(app.advanced)==4
+            app.paths['android_kernel'].set('sample-boot.img')
+            assert app._options().android_kernel.name=='sample-boot.img'
             app._toggle()
+            assert app._options().android_kernel is None
         app._set_busy(True)
         assert app.apply_btn.cget('state')=='disabled'
         app._set_busy(False)

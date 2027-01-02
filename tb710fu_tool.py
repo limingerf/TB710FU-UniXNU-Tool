@@ -7,14 +7,14 @@ import sys
 import enrollment
 from pathlib import Path
 
-from firmware import MENU_PROFILE, PROFILE
+from firmware import MENU_PROFILE, PROFILE, TOOL_VERSION
 from hardware_profile import HardwareInfo, disabled_for_mpidrs, parse_mpidrs_arg
 from layout import require
 from offline import Offline, offline_gpt, patch_esp
 from transport import Device, read_fdt
 from workflow import Options, TITLES, choose_plan, describe_plan, confirm_message, run_action
 
-VERSION = f'27.3 · ESP 1.3 · {MENU_PROFILE}'
+VERSION = f'27.3 · ESP {TOOL_VERSION} · {MENU_PROFILE}'
 
 
 def parser():
@@ -42,6 +42,7 @@ def parser():
     p.add_argument('--signed-boot',type=Path,help='本机签好的 96 MiB boot_a.img')
     p.add_argument('--avb-key',type=Path,help='与本机 vbmeta_a 已委派的 boot 公钥对应的密钥')
     p.add_argument('--charging',type=Path,help='同版 adsp.mbn 与 adsp_dtb.mbn 所在目录')
+    p.add_argument('--android-kernel',type=Path,help='首次安装或旧双槽迁移可选。仅从匹配的 boot v0–v4、Image、gzip 或 LZ4 中提取内核')
     p.add_argument('--backup',type=Path,help='恢复用的备份目录或 Fastboot 同机上次写入回执目录')
     p.add_argument('--offline',type=Path,help='只读，从本地 GPT 与分区备份目录预检')
     p.add_argument('--mpidrs',help='仅限离线，指定 6 个 MPIDR，如 0,0x200,0x300,0x400,0x600,0x700')
@@ -64,6 +65,8 @@ def _confirm(job):
 def main(argv=None):
     args = parser().parse_args(argv)
     action = args.action
+    require(not args.android_kernel or action in ('install','migrate'),
+            '--android-kernel 仅用于首次安装或旧双槽迁移，维护任务保留原 Android 内核')
     require(action=='install' or (args.username is None and not args.no_pin),'账户选项仅适用于 install')
     require(not args.from_android or action=='twrp-install','--from-android 仅用于 twrp-install')
     require(not args.twrp or (not args.offline and (action in (*TITLES,'fdt') or (action=='fastboot-esp' and args.apply))),
@@ -148,7 +151,7 @@ def main(argv=None):
     require(not args.backup or action=='restore-esp','仅 restore-esp 接受 --backup')
     opt = Options(action,args.mode,args.gib,args.esp_mib,args.root,args.firmware,args.signed_boot,
                   args.avb_key,args.charging,args.backup,args.ram,args.reset_macos,
-                  not args.no_android_reboot,not args.apply)
+                  not args.no_android_reboot,not args.apply,android_kernel=args.android_kernel)
     def log(line):
         if not args.json:
             print(line,flush=True)

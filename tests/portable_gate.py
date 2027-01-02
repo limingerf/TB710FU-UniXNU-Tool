@@ -9,6 +9,17 @@ import twrp
 
 
 def smoke():
+    # Windows portable Python cannot fall back to a system-installed LZ4 package.
+    import lz4.frame
+    import lz4.block
+    import struct
+    from uefi.tb710fu_android import decode_kernel
+    image = bytearray(128)
+    struct.pack_into('<I',image,4,0x1400000f)
+    image[56:60] = b'ARM\x64'
+    packed = lz4.block.compress(bytes(image),store_size=False)
+    assert decode_kernel(lz4.frame.compress(bytes(image)))==image
+    assert decode_kernel(b'\x02\x21\x4c\x18'+struct.pack('<I',len(packed))+packed)==image
     calls = []
     props = {'getprop ro.product.device':'TB710FU', 'getprop ro.product.model':'TB710FU',
              'getprop ro.boot.slot_suffix':'_a','getprop ro.bootmode':'unknown',

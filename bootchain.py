@@ -10,7 +10,8 @@ from layout import BLOCK, MIB, require
 from rootfs import sha
 from tools import avbtool as avb
 from uefi import check_profile as profile
-from uefi.prepare_esp import ANDROID, PAGE, SHIM, boot_image, check_boot, stock_inputs
+from uefi.prepare_esp import PAGE, SHIM, boot_image, check_boot, stock_inputs
+from uefi.tb710fu_android import image_layout
 
 CATALOG = Path(__file__).resolve().parent/'firmware/boot-signatures.json'
 CATALOG_SHA = '1f067ce8dd8d26eecb6746ebcd56215078d928a92c4f6976b48d733f48ca17e9'
@@ -81,22 +82,33 @@ def verify_chain(boot, vbmeta, siblings):
 
 
 def android_ok(image):
-    require(len(image) >= 64 and image[56:60] == b'ARM\x64'
-            and (len(image), struct.unpack_from('<I', image, 4)[0]) in ANDROID,
-            '不支持这个原厂 Android 内核布局')
+    return image_layout(image, len(image))
+
+
+def carrier_fd(body):
+    """Identify the Mu payload first. Its BootShim is itself an arm64 Image header."""
+    if len(body) < PAGE+2 or body[:8] != b'ANDROID!' or body[PAGE:PAGE+2] != b'\x1f\x8b':
+        return None
+    length = struct.unpack_from('<I', body, 8)[0]
+    if not (0 < length <= len(body)-PAGE and struct.unpack_from('<I',body,40)[0] == 4):
+        return None
+    decoder = zlib.decompressobj(31)
+    try:
+        payload = decoder.decompress(memoryview(body)[PAGE:PAGE+length], 3*MIB+193)
+    except zlib.error as exc:
+        raise ValueError('boot_a 的 gzip 数据损坏') from exc
+    if sha(payload[:192]) != SHIM:
+        return None
+    require(decoder.eof and not decoder.unused_data and len(payload) == 3*MIB+192,
+            '已检测到 UEFI BootShim，但固件长度或压缩数据异常')
+    return payload[192:]
 
 
 def resident(boot, ram):
     """Accept a compatible earlier A-slot ESP launcher. Do not require the latest FD for ESP updates."""
     _, _, _, body = boot_info(boot)
-    length = struct.unpack_from('<I', body, 8)[0]
-    require(len(body) >= PAGE+length and struct.unpack_from('<I', body,40)[0] == 4
-            and body[PAGE:PAGE+2] == b'\x1f\x8b', '未找到 A 槽 UEFI 载体')
-    decoder = zlib.decompressobj(31)
-    payload = decoder.decompress(body[PAGE:PAGE+length], 3*MIB+193)
-    require(decoder.eof and not decoder.unused_data and len(payload) == 3*MIB+192 and sha(payload[:192]) == SHIM,
-            'boot_a 并非兼容的独立 UEFI 载体，请按首次安装处理')
-    fd = payload[192:]
+    fd = carrier_fd(body)
+    require(fd is not None, 'boot_a 并非兼容的独立 UEFI 载体，请按首次安装处理')
     maps = profile.ram_profile.verify_maps(fd, Path(profile.__file__).with_name('MemoryMapLib.c'), ram)
     modules = profile.files(profile.inner_volume(fd))
     require(maps['raw_tables'] == 1 and maps['nested_tables'] == 3 and
@@ -153,11 +165,12 @@ def attach_signature(unsigned, entry):
     return image
 
 
-def prepare_boot(parts, fw, work, *, key=None, signed=None, allow_unsigned=False):
-    """Return the stock Android Image and a verified carrier or an offline signing request."""
+def prepare_boot(parts, fw, work, *, key=None, signed=None, allow_unsigned=False, android_kernel=None):
+    """Return the Android Image and a verified carrier or an offline signing request."""
     boot = parts['boot_a']
-    old, signer, props, _ = verify_chain(boot, parts['vbmeta_a'], parts)
-    header, android = stock_inputs(boot)
+    old, signer, props, signed_body = verify_chain(boot, parts['vbmeta_a'], parts)
+    require(carrier_fd(signed_body) is None, '当前 boot_a 已是 UEFI 载体，不能当作 Android 内核')
+    header, android = stock_inputs(signed_body, android_kernel)
     unsigned = boot_image(header, fw.shim, fw.fd)
     check_boot(unsigned, header, fw.shim, fw.fd)
     require(not (key and signed), '签名密钥与已签名镜像二选一')

@@ -1,11 +1,14 @@
-import hashlib, json, struct, sys, tempfile, unittest
-from pathlib import Path
+"""FDT regression tests from the upstream toolkit, plus current ESP checks."""
+import struct
+import unittest
 from unittest.mock import patch
 
 import hardware_profile as hp
-import tb710fu_tool as tool
-
-BF_STAGE = Path(__file__).resolve().parent
+from firmware import Firmware, PROFILE, load_kernel
+from gpt import G
+from layout import BLOCK, GIB, identity, metadata, verify_data
+from personalize import ADT, CONFIG, SEED, config_info, personalize, template
+from tests.disk import table
 
 
 def build_test_fdt(cpu_statuses: dict[int, str | None], mem_runs: list[tuple[int, int]]) -> bytes:
@@ -80,130 +83,7 @@ def build_test_fdt(cpu_statuses: dict[int, str | None], mem_runs: list[tuple[int
     return header + rsvmap + bytes(body) + bytes(strings)
 
 
-class FakeDevice:
-    def __init__(self, total_mib=8, fail_once_at=None):
-        self.serial = 'TEST0001'
-        self.adb = ['mock-adb', '-s', self.serial]
-        self.target = bytearray(total_mib << 20)
-        self.tmp_files = {}
-        self.fail_once_at = fail_once_at
-        self.failed = False
-        self.push_count = 0
-        self.free_mib = 1024
-
-    def tmp_free_mib(self):
-        return self.free_mib
-
-    def push(self, local: Path, remote: str, timeout=600):
-        self.push_count += 1
-        if self.fail_once_at is not None and self.push_count == self.fail_once_at and not self.failed:
-            self.failed = True
-            raise ValueError('simulated USB disconnect at 30%')
-        self.tmp_files[remote] = Path(local).read_bytes()
-
-    def sh(self, cmd: str, timeout=60):
-        if cmd.startswith('rm -f '):
-            self.tmp_files.pop(cmd[6:].strip(), None)
-            return ''
-        if cmd.startswith('sha256sum '):
-            p = cmd.split()[1]
-            return hashlib.sha256(self.tmp_files[p]).hexdigest() + '  ' + p
-        if 'dd if=/tmp/' in cmd and 'of=/dev/block/by-name/unixnu' in cmd:
-            parts = dict(tok.split('=', 1) for tok in cmd.split() if '=' in tok)
-            data = self.tmp_files[parts['if']]
-            seek = int(parts['seek']) << 20
-            self.target[seek:seek + len(data)] = data
-            return ''
-        if 'dd if=/dev/block/by-name/unixnu' in cmd and 'sha256sum' in cmd:
-            parts = dict(tok.split('=', 1) for tok in cmd.split() if '=' in tok)
-            skip = int(parts.get('skip', 0)) << 20
-            cnt = int(parts['count']) << 20
-            return hashlib.sha256(self.target[skip:skip + cnt]).hexdigest() + '  -'
-        return ''
-
-
 class TestAllInOne(unittest.TestCase):
-    def test_chunked_flash_with_disconnect_and_resume(self):
-        total_mib = 6
-        fake_root = bytes((i * 37) % 256 for i in range(total_mib << 20))
-        fake_sha = hashlib.sha256(fake_root).hexdigest()
-        with tempfile.TemporaryDirectory() as td:
-            root_img = Path(td) / 'unixnu_test.img'
-            root_img.write_bytes(fake_root)
-            dev = FakeDevice(total_mib=total_mib, fail_once_at=2)
-            with patch.object(tool, 'ROOT_BYTES', len(fake_root)), \
-                 patch.object(tool, 'ROOT_MIB', total_mib), \
-                 patch.object(tool, 'ROOT_SHA', fake_sha), \
-                 patch.object(tool, 'wait_reconnect', return_value=dev):
-                tool.flash_root_chunked(dev, root_img, Path(td), chunk_mib=2, resume_skip=False, verify_full=True)
-                self.assertTrue(dev.failed)
-                self.assertEqual(bytes(dev.target), fake_root)
-
-                # Now simulate partial resume: corrupt last 2 MiB, verify first 2 chunks are skipped
-                dev.target[4 << 20:] = b'\x00' * (2 << 20)
-                dev.push_count = 0
-                tool.flash_root_chunked(dev, root_img, Path(td), chunk_mib=2, resume_skip=True, verify_full=True)
-                self.assertEqual(dev.push_count, 1)  # only the 3rd chunk pushed!
-                self.assertEqual(bytes(dev.target), fake_root)
-
-    def test_inspect_unixnu_states(self):
-        class MiniDev:
-            def __init__(self, h0, h1, hsh=''):
-                self.h0, self.h1, self.hsh = h0, h1, hsh
-            def read(self, pos, count, path=''):
-                return self.h0 if pos == 0 else self.h1
-            def sh(self, cmd, timeout=60):
-                return self.hsh + '  -'
-
-        B = tool.BLOCK
-        self.assertEqual(tool.inspect_unixnu(MiniDev(bytes(B), bytes(B)), 10), (True, False, None))
-        need, resume, note = tool.inspect_unixnu(MiniDev(b'R' * B, bytes(B)), 10)
-        self.assertTrue(need and not resume and '残留' in note)
-        self.assertEqual(tool.inspect_unixnu(MiniDev(b'SHNGROOT'.ljust(B, b'\0'), bytes(B), tool.ROOT_SHA), 10), (False, False, None))
-        need, resume, note = tool.inspect_unixnu(MiniDev(b'SHNGROOT'.ljust(B, b'\0'), bytes(B), '0' * 64), 10)
-        self.assertTrue(need and resume and '断点续刷' in note)
-
-    def test_find_root_image_in_dedicated_folder(self):
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            (base / 'root_image').mkdir()
-            f = base / 'root_image' / 'unixnu_minimal.apfs.zst'
-            f.write_bytes(b'dummy')
-            with patch.object(tool, 'BASE', base):
-                self.assertEqual(tool.find_root_image(), f)
-
-    def test_extract_and_upgrade_vendor_from_bf0838d(self):
-        if not (BF_STAGE / 'images/vendor.template').is_file():
-            self.skipTest('bf0838d stage not present')
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            manifest = json.loads((BF_STAGE / 'template.json').read_text(encoding='utf8'))
-            with patch.object(tool, 'BASE', BF_STAGE), patch('personalize.BASE', BF_STAGE):
-                # Generate a personalized vendor_boot (simulating an already-installed device)
-                _, _ = tool.generate(tmp, 100 * tool.GIB, 'TestPass123456', manifest, 'TEST0001')
-                old_vendor = (tmp / 'vendor_boot.img').read_bytes()
-                old_seed = tool.extract_seed_from_vendor(old_vendor)
-                self.assertIsNotNone(old_seed)
-                self.assertEqual(len(old_seed), manifest['packed'])
-                # Now upgrade vendor_boot while preserving the seed
-                up_dir = tmp / 'upgrade'
-                up_dir.mkdir()
-                upgraded = tool.build_upgraded_vendor(up_dir, old_vendor, 'TEST0001')
-                self.assertEqual(len(upgraded), 96 << 20)
-                self.assertEqual(tool.extract_seed_from_vendor(upgraded), old_seed)
-                # Verify make_vbmeta works with upgraded vendor_boot + boot.img, using AOSP testkey + flags=2
-                vb = tool.make_vbmeta(up_dir, BF_STAGE / 'uefi-build/boot.img', up_dir / 'vendor_boot.img')
-                self.assertEqual(len(vb), 65536)
-                self.assertTrue(vb.startswith(b'AVB0'))
-                import os, subprocess
-                info = subprocess.check_output(
-                    [sys.executable, '-B', str(BF_STAGE / 'tools/avbtool.py'), 'info_image', '--image', str(up_dir / 'vbmeta.img')],
-                    env=dict(os.environ, OPENSSL_CONF='NUL'),
-                    text=True,
-                )
-                self.assertIn('2597c218aae470a130f61162feaae70afd97f011', info)
-                self.assertIn('Flags:                    2', info)
-
     def test_fdt_cpu_binning_and_ram_detection(self):
         # 1) 8G reference binning: disabled 0x100, 0x200
         fdt_8g = build_test_fdt(
@@ -257,72 +137,58 @@ class TestAllInOne(unittest.TestCase):
         with self.assertRaises(ValueError):
             hp.parse_fdt_cpus(fdt_bad)
 
-    def test_patch_vendor_hardware_12g_and_custom_cpus(self):
-        if not (BF_STAGE / 'images/vendor.template').is_file():
-            self.skipTest('bf0838d stage not present')
-        raw = (BF_STAGE / 'images/vendor.template').read_bytes()
-        before = hp.inspect_vendor_hardware(raw)
-        self.assertEqual(before['ram_gib'], 8)
-        self.assertEqual(before['mpidrs'], (0x0, 0x300, 0x400, 0x500, 0x600, 0x700))
-        self.assertNotIn('outside-bs=0', before['boot_args'])
+    def test_fdt_conflicting_meminfo(self):
+        fdt = build_test_fdt({m:'okay' for m in (0,512,768,1024,1536,1792)},[(0x80000000,8*GIB)])
+        with self.assertRaises(ValueError):
+            hp.detect_hardware_from_blobs(fdt,'MemTotal: 11000000 kB')
+        with self.assertRaises(ValueError):
+            hp.parse_fdt_cpus(fdt[:-5])
 
-        # Patch to 12G + 12G binning (disabled 0x100, 0x500)
-        buf = bytearray(raw)
-        mpidrs_12g = (0x0, 0x200, 0x300, 0x400, 0x600, 0x700)
-        after12 = hp.patch_vendor_hardware(buf, mpidrs=mpidrs_12g, ram_gib=12)
-        self.assertEqual(after12['ram_gib'], 12)
-        self.assertEqual(after12['dram_base'], 0x80000000)
-        self.assertEqual(after12['dram_size'], 0xA6F600000)
-        self.assertEqual(after12['darwinboot_memory_size'], 0x26F600000)
-        self.assertEqual(after12['mpidrs'], mpidrs_12g)
-        self.assertEqual(after12['cluster_types'], (ord('E'), ord('P'), ord('P'), ord('P'), ord('P'), ord('P')))
-        self.assertIn('outside-bs=0', after12['boot_args'])
-        self.assertIn('outside-splash-tail=0', after12['boot_args'])
-        self.assertLess(len(after12['boot_args'].encode('utf-8')), hp.BOOT_ARGS_LIMIT)
+    def test_template_profiles_and_migration(self):
+        import secrets
+        old = table(extra={15:('unixnu',35176448,61390842,__import__('gpt').LINUX)},free=26214395)
+        p = old.propose(mode='migrate')
+        self.assertEqual(p.after.esp.size,511 << 20)
+        self.assertEqual(p.after.esp.first,61259776)
+        self.assertEqual(p.reserve_mib,512)
+        for gb,cpus in [(8,(0,768,1024,1280,1536,1792)), (12,(0,512,768,1024,1536,1792))]:
+            assets = template()
+            self.assertNotIn('EFI/UniXNU/Payloads/kernel.macho',assets)
+            hw = hp.HardwareInfo(gb,'mock',cpus,hp.disabled_for_mpidrs(cpus),'')
+            # Geometry is also testable in a source-only checkout. Full tablet enrollment is
+            # tested separately against the sealed OPD seed.
+            with patch('tablet.verify',return_value=assets[SEED]):
+                offset,meta,initial = personalize(assets,'TEST0001',hw,secrets.token_hex(10),old.mac)
+            self.assertEqual(list(initial),[4891])
+            info = hp.inspect_adt(assets[ADT])
+            self.assertEqual((info['ram_gib'],info['mpidrs']),(gb,cpus))
+            args,reserve = config_info(assets[CONFIG])
+            self.assertLess(len(args),1020)
+            self.assertTrue({'outside-bs=0','outside-splash-tail=0'} <= set(args.split()))
+            self.assertEqual(reserve,1024)
+            seed = assets[SEED]
+            start,end = verify_data(meta[:BLOCK],seed,old.mac,1024,p.after.mac,512)
+            self.assertEqual(start,old.mac.first+offset)
+            self.assertEqual(end,old.mac.last+1-G)
+            with self.assertRaises(ValueError):
+                verify_data(meta[:BLOCK],seed,old.mac,1024,p.after.mac,1024)
+            with self.assertRaises(ValueError):
+                verify_data(bytes(BLOCK),seed,old.mac,1024,p.after.mac,512)
+            with self.assertRaises(ValueError):
+                verify_data(metadata(identity(seed)[0]//BLOCK,'00'*32)[:BLOCK],seed,old.mac,1024,p.after.mac,512)
 
-        # Patch to edge case where both E-cores are enabled (0x000, 0x100) and back to 8G
-        mpidrs_2e = (0x0, 0x100, 0x300, 0x400, 0x600, 0x700)
-        after8 = hp.patch_vendor_hardware(buf, mpidrs=mpidrs_2e, ram_gib=8)
-        self.assertEqual(after8['ram_gib'], 8)
-        self.assertEqual(after8['dram_size'], 0x980000000)
-        self.assertEqual(after8['darwinboot_memory_size'], 0x180000000)
-        self.assertEqual(after8['mpidrs'], mpidrs_2e)
-        self.assertEqual(after8['cluster_types'], (ord('E'), ord('E'), ord('P'), ord('P'), ord('P'), ord('P')))
-        self.assertNotIn('outside-bs=0', after8['boot_args'])
-        self.assertNotIn('outside-splash-tail=0', after8['boot_args'])
+    def test_reject_incompatible_persistence(self):
+        cfg = template()[CONFIG]
+        for extra in (b'data-reset=1',b'log-reserve=512 log-reserve=1024',b'log-reserve=0',
+                      b'tb710fu-data-partition=userdata',b'tb710fu-root-partition=super'):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                config_info(cfg.replace(b'data-persist=2',b'data-persist=2 '+extra))
 
-    def test_generate_and_upgrade_with_12g_profile(self):
-        if not (BF_STAGE / 'images/vendor.template').is_file():
-            self.skipTest('bf0838d stage not present')
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            manifest = json.loads((BF_STAGE / 'template.json').read_text(encoding='utf8'))
-            mpidrs_12g = (0x0, 0x200, 0x300, 0x400, 0x600, 0x700)
-            with patch.object(tool, 'BASE', BF_STAGE), patch('personalize.BASE', BF_STAGE):
-                tool.generate(
-                    tmp,
-                    100 * tool.GIB,
-                    'TestPass123456',
-                    manifest,
-                    'TEST0001',
-                    mpidrs=mpidrs_12g,
-                    ram_gib=12,
-                )
-                self.assertEqual((tmp / 'boot.img').read_bytes(), (BF_STAGE / 'uefi-build/boot-12g.img').read_bytes())
-                v_gen = (tmp / 'vendor_boot.img').read_bytes()
-                info = hp.inspect_vendor_hardware(v_gen)
-                self.assertEqual(info['ram_gib'], 12)
-                self.assertEqual(info['mpidrs'], mpidrs_12g)
-                self.assertIn('outside-bs=0', info['boot_args'])
-
-                up_dir = tmp / 'up'
-                up_dir.mkdir()
-                v_up = tool.build_upgraded_vendor(up_dir, v_gen, 'TEST0001', mpidrs=mpidrs_12g, ram_gib=12)
-                info_up = hp.inspect_vendor_hardware(v_up)
-                self.assertEqual(info_up['ram_gib'], 12)
-                self.assertEqual(info_up['mpidrs'], mpidrs_12g)
-                self.assertIn('outside-splash-tail=0', info_up['boot_args'])
-
-
-if __name__ == '__main__':
-    unittest.main()
+    @unittest.skipUnless((PROFILE/'kernel.macho.lzma').is_file(),'requires local build artifacts')
+    def test_real_builds(self):
+        fw8,fw12 = Firmware.load(8),Firmware.load(12)
+        self.assertNotEqual(fw8.fd,fw12.fd)
+        self.assertNotEqual(fw8.menu,fw12.menu)
+        self.assertTrue(load_kernel())
+        with self.assertRaises(ValueError):
+            Firmware.load(8,PROFILE/'macos-esp-12gb')

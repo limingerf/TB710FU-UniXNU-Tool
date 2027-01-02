@@ -137,7 +137,12 @@ def prepare(firmware, boot, output, *, unixnu=None, kernel_result=None, grub=Non
     stock = boot.read_bytes()
     header, android = stock_inputs(stock, android_kernel)
     image = boot_image(header, shim, fd)
-    files = {"EFI/TB710FU/MENU.EFI": menu, "EFI/TB710FU/ANDROID.IMG": android}
+    cfg_tag = b"TBCFG001"
+    files = {
+        "EFI/TB710FU/MENU.EFI": menu,
+        "EFI/TB710FU/ANDROID.IMG": android,
+        "EFI/TB710FU/STATE/MENU.CFG": cfg_tag + bytes(4096 - 2 * len(cfg_tag)) + cfg_tag,
+    }
     files.update(charger_files(adsp, adsp_dtb))
     if system == "macos":
         require(unixnu and kernel_result and not grub, "macOS needs --unixnu and --kernel-result only")

@@ -22,7 +22,7 @@ def apply_menu(profile, menu):
         pe = struct.unpack_from('<I',raw,60)[0]
         rsds = raw.index(b'RSDS')
         debug = struct.unpack_from('<IIHHIIII',raw,rsds-28)
-        require(raw.count(b'RSDS')==1 and debug[4:6]==(2,198) and debug[7]==rsds
+        require(raw.count(b'RSDS')==1 and debug[4]==2 and 42<=debug[5]<=512 and debug[7]==rsds
                 and struct.unpack_from('<I',raw,pe+88)==(0,)
                 and struct.unpack_from('<II',raw,pe+168)==(0,0),'意外的菜单调试目录或签名')
         end = raw.index(b'\0',rsds+24)

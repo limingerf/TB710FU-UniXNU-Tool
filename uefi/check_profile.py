@@ -97,8 +97,8 @@ def check(fd, menu, ram, os, memory=None):
     require(f"TB710FU ESP {os} {ram} GiB".encode("ascii") in menu, "mismatched OS or RAM in MENU.EFI")
     require(wide("Android") in menu and wide(r"\EFI\TB710FU\ANDROID.IMG") in menu, "Android route")
     require(all(wide("\\EFI\\TB710FU\\" + path) in menu
-                for path in ("ADSP.MBN", "ADSP_DTB.MBN", r"STATE\MENU.RTN")) and
-            b"PMIC_RTR_ADSP_APPS" in menu, "missing off-mode charging or menu return")
+                for path in ("ADSP.MBN", "ADSP_DTB.MBN", r"STATE\MENU.RTN", r"STATE\MENU.CFG")) and
+            b"PMIC_RTR_ADSP_APPS" in menu, "missing off-mode charging, config or menu return")
     require((wide("macOS") in menu) == mac and (wide("Linux") in menu) != mac, "wrong menu OS")
     require((wide(r"\EFI\BOOT\BOOTAA64.EFI") in menu) != mac and
             (wide(r"\EFI\TB710FU\TBMEM.EFI") in menu) == mac, "wrong OS dispatch")

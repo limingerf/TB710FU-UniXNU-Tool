@@ -82,16 +82,17 @@ def android_start(serial=None):
 
 
 def _field(name,rc,text):
+    hits = re.findall(r'^(?:\(bootloader\)\s*)?'+re.escape(name)+r':\s*(\S+)',text,re.M)
     # No "missing ESP" inference from a timeout, bad transport or a generic unknown command.
-    if name=='partition-size:esp' and rc:
+    # Platform-tools 37+ exits 0 on `getvar` remote FAILED, while older builds exit non-zero.
+    if name=='partition-size:esp' and (rc or 'FAILED' in text):
         failures = [s for s in text.splitlines() if 'FAILED' in s]
-        require(len(failures)==1 and re.fullmatch(
+        require(not hits and len(failures)==1 and re.fullmatch(
             r".*FAILED \(remote: ['\"]?(?:partition (?:not found|does not exist)|no such partition|"
             r"getvar variable not found)[:. ]*['\"]?\)\s*",failures[0],re.I)
             and not re.search('disconnect|timeout|usb error|no devices',text,re.I),
             '无法判定是否已有单槽 ESP，停止刷入 TWRP')
         return 0
-    hits = re.findall(r'^(?:\(bootloader\)\s*)?'+re.escape(name)+r':\s*(\S+)',text,re.M)
     require(rc==0 and len(hits)==1 and 'FAILED' not in text,'Fastboot 未确认 '+name)
     if name.startswith('partition-size:') or name in ('logical-block-size','max-download-size'):
         return int(hits[0],0)

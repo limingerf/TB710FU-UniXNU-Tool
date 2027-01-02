@@ -5,9 +5,11 @@ import hashlib
 import os
 import re
 import shlex
+import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -51,8 +53,138 @@ def check_unlocked(answer):
         raise LockedDevice('工具箱仅支持 Bootloader 已解锁的 TB710FU。锁定、状态未知或相互矛盾时禁止操作')
 
 
-def run(*argv, timeout=90, binary=False):
-    p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+_ADB_V2_STDIN = 0
+_ADB_V2_STDOUT = 1
+_ADB_V2_STDERR = 2
+_ADB_V2_EXIT = 3
+_ADB_V2_CLOSE_STDIN = 4
+_ADB_V2_CHUNK = 32768
+
+
+def _adb_port():
+    raw = os.environ.get('ANDROID_ADB_SERVER_PORT', '').strip() or '5037'
+    try:
+        port = int(raw, 10)
+    except ValueError as exc:
+        raise ValueError('无效的 ANDROID_ADB_SERVER_PORT') from exc
+    require(1 <= port <= 65535, '无效的 ANDROID_ADB_SERVER_PORT')
+    return port
+
+
+def _adb_recv_exact(sock, count, deadline):
+    buf = bytearray()
+    while len(buf) < count:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('ADB 传输超时')
+        sock.settimeout(left)
+        chunk = sock.recv(count - len(buf))
+        if not chunk:
+            raise EOFError('ADB 连接已关闭')
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _adb_send_msg(sock, payload, deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError('ADB 命令超时')
+    sock.settimeout(left)
+    sock.sendall(f'{len(payload):04x}'.encode('ascii') + payload)
+    status = _adb_recv_exact(sock, 4, deadline)
+    if status == b'OKAY':
+        return
+    if status == b'FAIL':
+        length = int(_adb_recv_exact(sock, 4, deadline).decode('ascii'), 16)
+        msg = _adb_recv_exact(sock, length, deadline).decode('utf8', 'replace').strip()
+        raise ValueError(msg or 'ADB 服务拒绝请求')
+    raise ValueError(f'ADB 协议响应异常: {status!r}')
+
+
+def _adb_connect(adb_path, deadline):
+    port = _adb_port()
+    for attempt in range(2):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('连接 ADB 服务超时')
+        try:
+            return socket.create_connection(('127.0.0.1', port), timeout=min(5.0, left))
+        except OSError:
+            if attempt or not adb_path:
+                raise
+            subprocess.run([adb_path, 'start-server'], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=min(30.0, max(5.0, left)),
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    raise OSError('无法连接 ADB 服务')
+
+
+def _adb_shell_v2(adb_path, serial, cmd, *, data=None, timeout=90):
+    """Run an ADB shell v2 raw command over TCP to bypass Win32 text-mode stdin/stdout mangling."""
+    deadline = time.monotonic() + timeout
+    sock = _adb_connect(adb_path, deadline)
+    send_err = []
+    sender = None
+    try:
+        _adb_send_msg(sock, f'host:transport:{serial}'.encode('utf8'), deadline)
+        _adb_send_msg(sock, f'shell,v2,raw:{cmd}'.encode('utf8'), deadline)
+        if data is None:
+            sock.sendall(struct.pack('<BI', _ADB_V2_CLOSE_STDIN, 0))
+        else:
+            view = memoryview(data)
+            def pump():
+                try:
+                    for off in range(0, len(view), _ADB_V2_CHUNK):
+                        part = view[off:off + _ADB_V2_CHUNK]
+                        sock.sendall(struct.pack('<BI', _ADB_V2_STDIN, len(part)) + bytes(part))
+                    sock.sendall(struct.pack('<BI', _ADB_V2_CLOSE_STDIN, 0))
+                except OSError as exc:
+                    send_err.append(exc)
+            sender = threading.Thread(target=pump, daemon=True)
+            sender.start()
+        out, err = bytearray(), bytearray()
+        rc = None
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('ADB 传输超时')
+            sock.settimeout(left)
+            head = sock.recv(5)
+            if not head:
+                break
+            if len(head) < 5:
+                head += _adb_recv_exact(sock, 5 - len(head), deadline)
+            pid, length = struct.unpack('<BI', head)
+            payload = _adb_recv_exact(sock, length, deadline) if length else b''
+            if pid == _ADB_V2_STDOUT:
+                out.extend(payload)
+            elif pid == _ADB_V2_STDERR:
+                err.extend(payload)
+            elif pid == _ADB_V2_EXIT:
+                rc = payload[0] if payload else 0
+                break
+        require(rc is not None, 'ADB 传输意外中断')
+        return rc, bytes(out), bytes(err), send_err
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        if sender is not None:
+            sender.join(timeout=2)
+
+
+def run(*argv, timeout=90, binary=False, data=None):
+    if len(argv) == 6 and argv[1] == '-s' and argv[3:5] == ('shell', '-T'):
+        try:
+            rc, out, err, send_err = _adb_shell_v2(argv[0], argv[2], argv[5], data=data, timeout=timeout)
+        except (OSError, EOFError) as exc:
+            raise ValueError(f'ADB 传输意外中断：{exc}') from exc
+        require(rc == 0 and not send_err,
+                ((b'' if binary else out[-400:]) + err[-600:]).decode('utf8', 'replace').strip()
+                or (str(send_err[0]) if send_err else f'设备命令失败，退出码 {rc}'))
+        return out if binary else out.decode('utf8', 'replace').strip()
+    p = subprocess.run(argv, stdin=subprocess.DEVNULL if data is None else None, input=data,
+                       capture_output=True, timeout=timeout,
                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     require(p.returncode == 0, ((b'' if binary else p.stdout[-400:]) + p.stderr[-600:]).decode('utf8','replace').strip()
             or f'设备命令失败，退出码 {p.returncode}')
@@ -426,10 +558,10 @@ class Device(HardwareSession):
                 require(pos+count <= capacity, '写入超出分区范围')
                 dest = self.part(name,entry,idle=True)
             # The whole transfer is received in root-only tmpfs. No adb push, /data or shared storage.
-            proc = subprocess.run(self._root('umask 077; cat > '+stage), input=data,
-                                  capture_output=True,timeout=360,
-                                  creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            require(proc.returncode == 0,'ADB 二进制传输中断，未写入当前块')
+            try:
+                run(*self._root('umask 077; cat > '+stage), data=data, timeout=360, binary=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise ValueError('ADB 二进制传输中断，未写入当前块') from exc
             expected = sha(data)
             if gpt_only:
                 self.part('userdata',g.user)

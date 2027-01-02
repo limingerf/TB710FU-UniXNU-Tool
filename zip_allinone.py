@@ -18,17 +18,17 @@ import companion
 import release
 import tablet
 import twrp
-from rootfs import Root
+from rootfs import Root, ZST_NAME
 from layout import MIB, ROOT_BYTES, ROOT_SHA, digest, require
 from personalize import PIN, template
 
 BASE = Path(__file__).resolve().parent
 LABEL = 'TB710FU-ESP-Toolbox-1.3-Windows-x64'
-ROOT_FILE = 'root_image/unixnu_minimal.apfs.zst'
+ROOT_FILE = 'root_image/'+ZST_NAME
 CMD = '启动TB710FU工具箱.cmd'
 FILES = (
     'bootchain.py','companion.py','release.py','desktop.py','espfs.py','firmware.py','gpt.py','hardware_profile.py',
-    'edl.py','fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','transport.py','workflow.py',
+    'edl.py','fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','精简包使用说明.txt','工具箱简易教程.html','transport.py','workflow.py',
     'enrollment.py','tablet.py','macOS/LICENSE.OPPO','macOS/BUILD.md','template.json','README.md','VALIDATION.md','TWRP.md','twrp.py',CMD,
     'uefi/__init__.py','uefi/boot_profile.py','uefi/check_profile.py','uefi/ram_profile.py',
     'uefi/prepare_esp.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
@@ -40,7 +40,8 @@ FILES = (
 )
 START = """TB710FU 双系统工具箱 1.3 · USB8   ·   Windows x64
 
-完整解压后双击「启动TB710FU工具箱.cmd」。只看容量可选择「读取 GPT 备份」。
+完整解压后双击「启动TB710FU工具箱.cmd」。第一次使用请先打开「工具箱简易教程.html」。
+{root}
 仅支持已经解锁 Bootloader 的 TB710FU A 槽。锁定或状态不明时停止。工具箱不会自动解锁。
 有 root 时请在 Android 中开启 USB 调试，允许电脑并向 ADB Shell 授予 root，选「Android root」检测设备。
 无 root 且尚未安装单槽 ESP 时，可以选「无 root 安装 TWRP」。已在 TWRP 主界面可直接选「TWRP」检测。
@@ -55,11 +56,12 @@ START = """TB710FU 双系统工具箱 1.3 · USB8   ·   Windows x64
 新装时可自定用户名、密码和数字 PIN。默认启用 OPD，首次进入桌面按提示允许辅助功能。
 USB8 修复版已更新 Android 交接前的 USB 停机检查。已有单槽 ESP 请选择「更新 ESP 引导」安装此修复。
 安卓双启动未充分实测，请自行测试。
-{root}使用方法和中断恢复步骤见 README.md。
+详细步骤和中断恢复方法见 README.md。
 """
-HINT = """将原版 27.3 的 unixnu_minimal.apfs.zst、userdata-root.img 等文件放在这里。
-也可以在安装页直接选文件。多份镜像需要手动指定。
-工具会在写入前验证完整内容。只更新 ESP 或保留原 Data 迁移时无须放置。
+HINT = """要新装 macOS，把 unixnu_minimal.apfs.zst.001 至 .007 共 7 个文件直接放在这里。
+不用解压或合并分卷，不要在这里再建一层 root_image。也可只放完整的 unixnu_minimal.apfs.zst。
+回到上一级双击「启动TB710FU工具箱.cmd」，安装页的「根镜像」留空，点「只读预检」。
+只更新菜单、内核或保留原 Data 迁移时无须放置。
 """
 
 
@@ -113,7 +115,7 @@ def entries(with_charging=True, *, offline=False):
     result[twrp.ARCHIVE.relative_to(BASE).as_posix()] = twrp.ARCHIVE
     for name in edl.verify_files():
         result['firmware/edl/'+name] = edl.DIRECTORY/name
-    message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '另将根镜像放入 root_image。'
+    message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '新装请把 7 个根镜像分卷直接放进 root_image，无需合并。详见「精简包使用说明.txt」。'
     result['先读我.txt'] = START.format(root=message).encode('utf-8-sig')
     if not offline:
         result['root_image/放置根镜像.txt'] = HINT.encode('utf-8-sig')

@@ -35,7 +35,7 @@ def parser():
     p.add_argument('--no-android-reboot',action='store_true',help='保留 Android 时，若映射未刷新则等手动重启。重建须进 9008')
     p.add_argument('--serial',help='限定设备序列号。离线模板生成时指定 8 位序列号')
     p.add_argument('--ram',type=int,choices=(8,12),help='离线内存规格，在线仅用于核对')
-    p.add_argument('--root',type=Path,help='27.3 根镜像 .img / .zst')
+    p.add_argument('--root',type=Path,help='27.3 完整根镜像 .img / .zst，或 7 个分卷中的 .001')
     p.add_argument('--username',help='首次安装的 macOS 管理员短用户名，可在执行时输入')
     p.add_argument('--no-pin',action='store_true',help='首次安装使用系统密码和屏幕键盘，跳过 PIN 设置')
     p.add_argument('--firmware',type=Path,default=PROFILE,help='主线 macos-esp-*gb 和 A 槽内核目录')

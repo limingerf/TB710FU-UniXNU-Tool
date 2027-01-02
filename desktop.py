@@ -13,6 +13,7 @@ import companion
 from gpt import MIN, capacity
 from layout import BLOCK, GIB, MIB, require
 from offline import offline_gpt, patch_esp
+from rootfs import PART_NAMES, ZST_NAME
 from transport import Device, read_fdt
 from workflow import Options, TITLES, snapshot, describe, inspect_boot, signing_hint, choose_plan, run_action, confirm_message
 
@@ -396,11 +397,22 @@ class Toolbox:
             if self.g and self.g.mac:
                 self._checkbox('允许清空已有 macOS Data 并重新初始化',self.reset)
         if key=='install':
-            preset = firmware.BASE/'root_image/unixnu_minimal.apfs.zst'
-            self._file('root','根镜像（可选）' if preset.is_file() else '根镜像（自动找）')
-            if preset.is_file():
-                label(self.form,'留空自动使用离线包内的 27.3 根镜像。新装包含 OPD、触控登录和屏幕键盘。',
-                      color=GREEN,size=9,wraplength=560,justify='left').pack(fill='x',pady=(0,3))
+            folder = firmware.BASE/'root_image'
+            whole = (folder/ZST_NAME).is_file()
+            found = sum((folder/name).is_file() for name in PART_NAMES)
+            self._file('root','根镜像（可选）' if whole or found==7 else '根镜像（自动找）')
+            if whole and found:
+                hint = '同时有完整镜像和分卷。请手动选择完整 .zst 或第一卷 .001。'
+            elif whole:
+                hint = '留空自动使用完整的 27.3 根镜像。新装包含 OPD、触控登录和屏幕键盘。'
+            elif found==7:
+                hint = '已找到 7 个根镜像分卷。此栏留空即可，无需合并。只读预检会逐卷校验。'
+            elif found:
+                hint = f'只找到 {found} / 7 卷。请把 .001 至 .007 原样放在 root_image 文件夹内。'
+            else:
+                hint = '新装可将 .001 至 .007 直接放入 root_image，无需解压。也可选择完整镜像。'
+            label(self.form,hint,color=GREEN if whole or found==7 else SUB,
+                  size=9,wraplength=560,justify='left').pack(fill='x',pady=(0,3))
         if key in ('install','migrate'):
             row = self._row()
             self.extra = button(row,'更多选项  ▾',self._toggle)

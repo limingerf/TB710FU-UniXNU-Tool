@@ -17,6 +17,8 @@ uefi-build/*.img
 *.partial
 *.tmp
 root_image/*.zst
+root_image/*.zst.[0-9][0-9][0-9]
+images/*.zst.[0-9][0-9][0-9]
 root_image/*.img
 
 # Per-machine and generated assets

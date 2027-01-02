@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>TB710FU 工具箱 1.3 · 简易教程</title>
+<style>
+:root{--ink:#112941;--sub:#485f74;--brand:#075b55;--deep:#0c2b3b;--tint:#d9f6ed;--edge:#d7e2e7;--warn:#873813;--paper:#f4f7f8}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.75 "Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;overflow-wrap:anywhere}
+main,header>div,footer>div{width:min(1032px,92%);margin:auto}
+header{background:var(--deep);color:#fff;border-bottom:5px solid #47caaa}
+header>div{padding:26px 0 32px}
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #44616e;padding-bottom:18px;margin-bottom:26px}
+.brand{font-weight:bold;letter-spacing:1px}.badge{font-size:13px;color:#a1efda}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,3.8vw,40px);line-height:1.28;letter-spacing:.02em}
+header p{margin:12px 0 0;color:#dfedf1}nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:24px}
+nav a{color:#fff;border:1px solid #52717e;background:#163b4b;border-radius:10px;padding:15px 19px;text-decoration:none;display:block}
+nav a:hover,nav a:focus{border-color:#87e9cb;background:#1e4b57}nav b{font-size:18px;display:block}
+nav span{font-size:14px;color:#afecde}a{color:var(--brand);text-underline-offset:4px}
+section{margin:22px 0;background:white;border:1px solid var(--edge);border-radius:14px;padding:clamp(17px,3.3vw,34px);scroll-margin-top:12px}
+section:target,article:target{outline:3px solid #48b898;outline-offset:2px}
+h2{display:flex;align-items:center;gap:12px;font-size:23px;line-height:1.4;margin:0 0 18px}
+.num{border-radius:8px;display:inline-grid;place-items:center;color:var(--brand);background:var(--tint);font-size:15px;font-weight:bold;width:38px;height:34px;flex:none}
+h3{font-size:18px;margin-bottom:7px}p+p{margin-top:10px}
+strong,b{font-weight:700}em{font-style:normal;font-weight:bold;color:var(--brand)}
+.caption{color:var(--sub);font-size:14px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pack{background:#edf5f6;border-radius:10px;padding:18px}.pack strong{display:block;color:var(--brand);font-size:19px}
+code,pre{font-family:Consolas,"Microsoft YaHei UI",monospace;font-size:.94em}
+code{color:#164e68;background:#ebf4f9;border-radius:4px;padding:1px 4px;white-space:normal}
+.pack code{display:block;padding:4px 0 8px;background:none;font-size:14px;line-height:1.45}
+.call{border-left:4px solid #16816e;border-radius:4px 8px 8px 4px;background:#ecf8f4;padding:13px 17px;margin-top:16px}
+.warn{color:var(--warn);border-color:#d3773b;background:#fff2e6}
+.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;align-items:start}
+.folder{border:1px solid #c6d4df;border-radius:10px;overflow:hidden;background:#fff}
+.path{padding:10px 15px;background:#e8eff5;font-size:14px;color:#334f65}
+.path b{font-size:16px}
+.contents{font:15px/1.7 Consolas,monospace;padding:10px 15px}
+.row{display:flex;align-items:center;gap:12px;padding:3px 0}
+.row+.row{border-top:1px solid #eef2f5}
+.row i{width:14px;height:18px;flex:none;border:1.5px solid #6c8ea8;border-radius:2px;background:linear-gradient(45deg,#f6fbfd 70%,#cfdfeb 70%)}
+.row b{color:var(--brand)}
+ol,ul{margin:0;padding-left:1.45em}li{padding-left:3px;margin-bottom:7px}li::marker{color:var(--brand);font-weight:bold}
+article{padding:16px 0;scroll-margin-top:14px}article+article{border-top:1px solid var(--edge)}
+article:last-child{padding-bottom:0}.step{font-size:14px;font-weight:bold;color:var(--brand);margin-right:10px;background:var(--tint);border-radius:4px;padding:3px 8px}
+dl{margin:0}dt{font-weight:bold;color:var(--ink)}dd{color:var(--sub);margin:1px 0 14px}dd:last-child{margin-bottom:0}
+footer>div{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;border-top:1px solid var(--edge);padding:4px 0 28px;color:var(--sub);font-size:14px}
+@media(max-width:760px){nav,.columns,.pair{grid-template-columns:1fr}nav a{padding:12px 16px}nav b{font-size:16px}nav span{display:block}h2{font-size:20px}.contents{font-size:14px;padding:8px 12px}.row{gap:8px}header>div{padding-bottom:23px}}
+@media print{@page{size:A4;margin:12mm}body{font-size:10pt;color:#111;background:white}header{background:white;color:#111;border-bottom:2px solid #333}header>div{padding:0 0 8px}header p,.badge{color:#111}nav,.top,footer a{display:none}main,header>div,footer>div{width:auto}h1{font-size:21pt}section{padding:10px 0;border:0;margin:7px 0}h2{font-size:15pt;margin-bottom:9px}h3{font-size:12pt}article{padding:9px 0}.pack,.call{padding:8px}.pack code,.contents{font-size:9pt}.pair,.columns{grid-template-columns:1fr 1fr}.row{padding:1px 0}section,article,.pack,li,dd{break-inside:avoid}h2,h3,dt{break-after:avoid}}
+</style>
+</head>
+<body>
+<header id="top"><div>
+<div class="top"><span class="brand">TB710FU　/　双系统工具箱 1.3</span><span class="badge">Windows x64　·　macOS 27.3　·　UEFI #15 修复版</span></div>
+<h1>第一次用工具箱，从这里开始</h1>
+<p>电脑上操作，平板用 USB 数据线连接。先按你要做的事选下载内容，再按下面的顺序操作。</p>
+<nav aria-label="按任务跳转">
+<a href="#download"><b>首次安装 macOS　↓</b><span>精简包加 7 卷，或一个完整离线包</span></a>
+<a href="#move"><b>从旧双槽迁移　↓</b><span>精简包，保留已有 27.3 数据</span></a>
+<a href="#update"><b>更新菜单或内核　↓</b><span>精简包，只选需要更新的项目</span></a>
+</nav>
+</div></header>
+<main>
+<section id="download">
+<h2><span class="num">01</span>先选一个工具包</h2>
+<div class="pair">
+<div class="pack"><strong>精简包</strong><code>TB710FU-ESP-Toolbox-1.3-Windows-x64.zip</code>
+适合维护、迁移和分开下载。<b>新装时还需要 7 个根镜像分卷。</b>根镜像就是 macOS 安装用的系统文件。</div>
+<div class="pack"><strong>完整离线包</strong><code>TB710FU-ESP-Toolbox-1.3-Windows-x64-Offline.zip</code>
+已带整份根镜像。<b>不用再下精简包或分卷。</b>完整解压到电脑上的 NTFS 磁盘后，直接看第 3 步。</div>
+</div>
+<p class="caption" style="margin-top:12px">两包都带 8 / 12 GiB 的修复版菜单、macOS 内核、OPD 触控组件、可选 TWRP 和运行环境，无须另装 Python。</p>
+</section>
+<section id="files">
+<h2><span class="num">02</span>精简包新装时，7 卷放到哪里</h2>
+<div class="columns">
+<div>
+<ol>
+<li>在电脑上右键精简包 ZIP，选「全部解压」。打开解压后的目录，找到 <code>启动TB710FU工具箱.cmd</code>。</li>
+<li>在启动文件旁边打开 <code>root_image</code>，把 <b>.001 到 .007 共 7 个文件</b>直接复制进去。保留原名，<em>不用解压分卷，也不用合并。</em></li>
+<li>如果下载的是 <code>TB710FU-27.3-Root-7Parts</code> 文件夹，请复制它里面 <code>root_image</code> 下的七个文件。打开目标文件夹就应该能直接看到这些文件。</li>
+<li>安装页的「根镜像」留空。点「只读预检」时会核对每一卷，再检查完整系统镜像。</li>
+</ol>
+<p class="caption">已有 <code>unixnu_minimal.apfs.zst</code> 的用户也可以只放这一个文件。两种放法选一种即可。</p>
+</div>
+<div class="folder" aria-label="根镜像文件夹示例">
+<div class="path">启动文件所在目录　›　<b>root_image</b></div>
+<div class="contents">
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>001</b></span></div>
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>002</b></span></div>
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>003</b></span></div>
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>004</b></span></div>
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>005</b></span></div>
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>006</b></span></div>
+<div class="row"><i aria-hidden="true"></i><span>unixnu_minimal.apfs.zst.<b>007</b></span></div>
+</div>
+</div>
+</div>
+<div class="call"><b>快速检查</b>　分卷合计约 12.44 GiB。文件夹里原来的「放置根镜像.txt」可以保留。如果路径出现 <code>root_image\root_image</code>，请把分卷移到上一层。</div>
+</section>
+<section id="connect">
+<h2><span class="num">03</span>连接平板，检查能不能安装</h2>
+<p>只支持 <b>Bootloader 已解锁、A 槽正常启动的 TB710FU</b>。解锁状态与 Android 的 root 权限是两回事。工具箱不会帮你解锁。操作前请备份重要资料，只连接一台平板。</p>
+<article><h3>已经有 Android root</h3>
+<p>在平板开启「USB 调试」，连接数据线，在平板上允许这台电脑调试。在 root 管理器里给 <b>ADB Shell</b>（有的显示为 Shell）授予 root。电脑双击 <code>启动TB710FU工具箱.cmd</code>，右上角选「Android root」，点击「检测设备」。</p></article>
+<article><h3>没有 Android root</h3>
+<p>已能进入 TWRP 的，进入其主界面，工具箱右上角选「TWRP」再检测。没有装过的，只有在尚无单槽 ESP 且 A 槽仍使用 Android 内核时，才可选「无 root 安装 TWRP」。勾选从 Android 开始，按提示先预检，再单独确认安装。此操作会替换 <code>recovery_a</code>，请先备好同版原件。</p>
+<p>进入 TWRP 后会尝试读取本机核心表。要继续安装，按提示解密并挂载数据区。<b>已有单槽 UEFI 请用 Android root 维护。</b>此版本 TWRP 依赖活动槽的内核。</p></article>
+<div class="call">看到「核心表已验证」再继续。核心表告诉工具箱这台平板实际能用哪些 CPU 核心。读不到时会停止，不要借用其他设备的文件。</div>
+</section>
+<section id="tasks">
+<h2><span class="num">04</span>选对左侧按钮</h2>
+<p>每个任务都先点「只读预检」，看清要改的分区或文件。确认无误后点「准备执行」，核对平板序列号，再按窗口提示确认。</p>
+<article id="install"><h3><span class="step">新装</span>安装 macOS</h3>
+<ol>
+<li>直接选「安装 macOS」。通常不需要先单独分区。设置「macOS 总量」，例如 64 GiB。这是分给整个 macOS 的空间，扣除系统后才是可用容量。ESP 引导区一般保持「自动」。</li>
+<li>有未分配空间就选「仅使用未分配空间」。已分好区则选「复用现有布局」。Android 设置里显示的剩余空间并不等于未分配空间。</li>
+<li>预检通过后点「准备执行」。设置用户名和系统密码。推荐保留默认的触控 PIN，输入两遍相同的 4–8 位数字。请同时记住系统密码。</li>
+</ol>
+<div class="call warn"><b>会清空数据的操作</b>　「清空并重建 Android」会删除安卓应用、照片和内部存储文件。只有这种情况需要 9008 和对应的电脑驱动。先另存资料，再按提示操作。重装已有 macOS 也会重置它的账户和文件。</div>
+</article>
+<article id="move"><h3><span class="step">旧双槽</span>迁移旧版并保留 Data</h3>
+<p>适用于旧版双槽安装的 macOS 27.3。先按<a href="#connect">第 3 步</a>检测，再选择「迁移旧版并保留 Data」。Data 是原来的账户和个人文件。确认预检显示保留数据。迁移不重新选择容量，也不需要重建 Android。布局不匹配时先停下，别改选全新安装。</p></article>
+<article id="update"><h3><span class="step">已有单槽</span>更新 ESP 引导 / 更新 macOS 内核</h3>
+<p>ESP 是存放启动菜单和引导文件的小分区。按<a href="#connect">第 3 步</a>用 Android root 检测。<em>要安装这次 UEFI #15 修复，请手动选「更新 ESP 引导」。</em>「更新 macOS 内核」会保留原来的菜单。两种维护都不用重装系统，不用七卷，也不用 9008。</p></article>
+</section>
+<section id="finish">
+<h2><span class="num">05</span>第一次开机与常见问题</h2>
+<dl>
+<dt>没有键盘，怎么登录？</dt>
+<dd>完成后按提示重启，在菜单里选择 macOS。看到触控数字键盘就输入 PIN。如果先出现系统密码框，可用登录界面的无障碍键盘输入系统密码。首次进入桌面，按提示在「系统设置 → 隐私与安全性 → 辅助功能」允许 OPDTouchControl。</dd>
+<dt>提示找不到分卷或某一卷损坏</dt>
+<dd>先对照<a href="#files">第 2 步</a>检查文件名和层级。浏览器可能给重名文件加了 (1)。缺哪卷就补哪卷，再做只读预检。也可在「根镜像」处手动选同目录下的第一卷 .001。</dd>
+<dt>提示没有匹配的启动签名</dt>
+<dd>首次安装和旧版迁移需要适合本机的启动签名。预检未通过就先停止，不能用其他平板的 boot 文件替代。已安装兼容单槽引导的日常维护不需要重新签名。</dd>
+<dt>中途断线怎么办？</dt>
+<dd>保留工具箱、七个分卷和 backups 目录。普通断线后用同一台电脑和原连接方式，选择「继续中断任务」。如果是在 9008 写入时中断，先保持当前模式，按提示核对结果，别强制重启或重复清空。</dd>
+</dl>
+</section>
+</main>
+<footer><div><span>安卓双启动未充分实测，请自行测试。</span><a href="#top">回到开头 ↑</a></div></footer>
+</body>
+</html>

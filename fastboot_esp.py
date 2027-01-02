@@ -121,13 +121,14 @@ def maintain(serial=None, *, apply=False, twrp=False, source=None, backup=None, 
             g = android.snapshot()
             require(g.mac and g.esp,'Fastboot 仅维护已有的双系统 ESP')
             android.preflight(g,g)
-            bootchain.resident(android.read_part('boot_a'),hw.ram_gib)
+            resident_fd = bootchain.resident(android.read_part('boot_a'),hw.ram_gib)
             require(shutil.disk_usage(tmp).free>=4*g.esp.size+64*MIB,'电脑空间不足，无法暂存 ESP')
             path = Path(tmp)/'android.img'
             log('已读取 ADB 实时核心表 '+format_mpidrs(hw.mpidrs)+'，正在回读本机 ESP')
             android.dump(android.part('esp',g.esp,idle=True),0,g.esp.blocks,path)
             check_cores(path,hw)
             with espfs.volume(path) as vol:
+                firmware.android_handoff(vol.read(firmware.ANDROID,firmware.ANDROID_LIMIT),resident_fd)
                 seed = vol.read(SEED)
                 reserve = config_info(vol.read(CONFIG))[1]
                 pos,_ = data_range(g.mac,identity(seed)[0]//BLOCK,reserve)

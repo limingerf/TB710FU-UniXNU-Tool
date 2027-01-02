@@ -23,7 +23,9 @@ from layout import MIB, ROOT_BYTES, ROOT_SHA, digest, require
 from personalize import PIN, template
 
 BASE = Path(__file__).resolve().parent
-LABEL = 'TB710FU-ESP-Toolbox-1.3-Windows-x64'
+LABEL = f'TB710FU-ESP-Toolbox-{firmware.TOOL_VERSION}-Windows-x64'
+LZ4_WHEEL = BASE/'.work/wheels/lz4-4.4.5-cp313-cp313-win_amd64.whl'
+LZ4_SHA = 'da68497f78953017deb20edff0dba95641cc86e7423dfadf7c0264e1ac60dc22'
 ROOT_FILE = 'root_image/'+ZST_NAME
 CMD = '启动TB710FU工具箱.cmd'
 FILES = (
@@ -31,14 +33,14 @@ FILES = (
     'edl.py','fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','精简包使用说明.txt','工具箱简易教程.html','transport.py','workflow.py',
     'enrollment.py','tablet.py','macOS/LICENSE.OPPO','macOS/BUILD.md','template.json','README.md','VALIDATION.md','TWRP.md','twrp.py',CMD,
     'uefi/__init__.py','uefi/boot_profile.py','uefi/check_profile.py','uefi/ram_profile.py',
-    'uefi/prepare_esp.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
+    'uefi/prepare_esp.py','uefi/tb710fu_android.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
     'bin/windows/adb.exe','bin/windows/fastboot.exe','bin/windows/AdbWinApi.dll','bin/windows/AdbWinUsbApi.dll',
     'bin/windows/libwinpthread-1.dll','bin/windows/NOTICE.txt',
     'tools/avbtool.py','tools/libzstd.dll','tools/zstd.LICENSE','tools/openssl.LICENSE',
     'tools/openssl/openssl.exe','tools/openssl/libcrypto-3-x64.dll','tools/openssl/libssl-3-x64.dll',
     'tools/openssl/libwinpthread-1.dll',
 )
-START = """TB710FU 双系统工具箱 1.3 · USB8   ·   Windows x64
+START = """TB710FU 双系统工具箱 {version} · ARM64 内核兼容版   ·   Windows x64
 
 完整解压后双击「启动TB710FU工具箱.cmd」。第一次使用请先打开「工具箱简易教程.html」。
 {root}
@@ -54,7 +56,8 @@ START = """TB710FU 双系统工具箱 1.3 · USB8   ·   Windows x64
 首次安装将自动匹配本机 AVB 委派与预签名记录。原厂公钥需另备匹配签名，包内没有私钥。
 已有单槽 ESP 如要保留自定义菜单，请选择「更新 macOS 内核」。先做只读预检。
 新装时可自定用户名、密码和数字 PIN。默认启用 OPD，首次进入桌面按提示允许辅助功能。
-USB8 修复版已更新 Android 交接前的 USB 停机检查。已有单槽 ESP 请选择「更新 ESP 引导」安装此修复。
+本版按 ARM64 镜像结构和跳转目标检查内核。已有单槽 ESP 请选择「更新 ESP 引导」，不需要根镜像。
+原一级引导支持 +4 入口。+0 需要新版一级引导，仅更新 ESP 不会替换 boot_a。
 安卓双启动未充分实测，请自行测试。
 详细步骤和中断恢复方法见 README.md。
 """
@@ -70,6 +73,17 @@ def record(z, name, data, compression=zipfile.ZIP_DEFLATED):
     entry.create_system = 0
     entry.external_attr = 32
     z.writestr(entry,data,compress_type=compression,compresslevel=6 if compression else None)
+
+
+def android_lz4():
+    """Include the matching CPython wheel and license, without importing host site-packages."""
+    require(LZ4_WHEEL.is_file(), '请按 README 下载 Windows x64 的 lz4 4.4.5 wheel 到 .work/wheels')
+    data = LZ4_WHEEL.read_bytes()
+    require(sha256(data).hexdigest()==LZ4_SHA, 'LZ4 组件与核对过的版本不符')
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        files = {p:z.read(p) for p in z.namelist() if p.startswith('lz4/') and p.endswith(('.py','.pyd'))}
+        files['lz4/LICENSE'] = z.read('lz4-4.4.5.dist-info/licenses/LICENSE')
+        return files
 
 
 def runtime():
@@ -105,6 +119,7 @@ def runtime():
             require(not path.is_symlink(), '标准库存在符号链接 '+str(rel))
             record(z,rel.as_posix(),path.read_bytes(),zipfile.ZIP_STORED)
     items['python313.zip'] = lib.getvalue()
+    items.update(android_lz4())
     # Ignore PYTHONPATH and the registry. The only application directory is one level up.
     items['python313._pth'] = b'python313.zip\nDLLs\n.\n..\n'
     return {'runtime/'+k:v for k,v in items.items()}
@@ -116,7 +131,7 @@ def entries(with_charging=True, *, offline=False):
     for name in edl.verify_files():
         result['firmware/edl/'+name] = edl.DIRECTORY/name
     message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '新装请把 7 个根镜像分卷直接放进 root_image，无需合并。详见「精简包使用说明.txt」。'
-    result['先读我.txt'] = START.format(root=message).encode('utf-8-sig')
+    result['先读我.txt'] = START.format(root=message,version=firmware.TOOL_VERSION).encode('utf-8-sig')
     if not offline:
         result['root_image/放置根镜像.txt'] = HINT.encode('utf-8-sig')
     result[tablet.ASSET.relative_to(BASE).as_posix()] = tablet.ASSET
@@ -245,7 +260,7 @@ def build(with_charging=True, *, offline=False, unpack=False, unpack_to=None):
     assets = release.inspect_assets()
     if not with_charging:
         assets.pop('charging',None)
-    manifest = dict(tool='1.3',tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
+    manifest = dict(tool=firmware.TOOL_VERSION,tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
                     assets=assets,python=sys.version.split()[0],
                     adsp_470=with_charging,included_root=offline,files={})
     with tempfile.TemporaryDirectory(dir=folder) as td:

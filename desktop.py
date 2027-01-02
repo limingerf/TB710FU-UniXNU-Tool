@@ -28,7 +28,7 @@ DESCRIPTIONS = {
     'install':'自动安装 OPD 和平板优化。点击执行后可设置用户名、密码和触控 PIN。',
     'partition':'只准备分区。新 ESP 会初始化为 FAT32，已有 ESP 保留原文件。',
     'migrate':'从旧版 unixnu 迁移。核对原种子和 Data 绝对位置，仅在需要时裁剪日志预留区。',
-    'update-uefi':'更新 USB8 修复版菜单、TBMEM、设备树与启动参数。保留 Android、macOS 内核及 Data。',
+    'update-uefi':'更新 ARM64 兼容版菜单、TBMEM、设备树与启动参数。保留 Android、macOS 内核及 Data。',
     'update-kernel':'只替换 A 槽预链接内核，保留现有菜单、动态内存应用、Android 和 Data。',
     'twrp-install':'仅用于还没有单槽 ESP、已解锁且 A 槽仍是 Android 内核的 TB710FU。已能进入 TWRP 可直接在右上角选择 TWRP 检测。',
     'fastboot-esp':'从右上角选择的 ADB 环境开始，读出核心表和 ESP 后按提示手动切换至 Fastboot。',
@@ -39,7 +39,7 @@ DESCRIPTIONS = {
 }
 LABELS = {**TITLES, 'twrp-install':'无 root 安装 TWRP', 'patch-esp':'离线更新 ESP', 'fastboot-esp':'Fastboot 更新 ESP'}
 ACTIONS_LABEL = ('安装与分区','ESP 维护','恢复与离线')
-SCOPES = ('仅更新 USB8 引导','只更新 macOS 内核','更新 USB8 引导和内核')
+SCOPES = ('仅更新 ESP 引导','只更新 macOS 内核','更新 ESP 引导和内核')
 
 
 def label(parent, text='', *, size=10, color=INK, bold=False, bg=None, **kw):
@@ -156,7 +156,7 @@ class AccountDialog:
 class Toolbox:
     def __init__(self, win):
         self.win = win
-        win.title(f'TB710FU 双系统工具箱 1.3 · {firmware.MENU_PROFILE} 修复版')
+        win.title(f'TB710FU 双系统工具箱 {firmware.TOOL_VERSION} · {firmware.MENU_PROFILE} 内核兼容版')
         win.configure(bg=BG)
         self.q = Queue()
         self.busy = False
@@ -167,7 +167,7 @@ class Toolbox:
         self.gib = tk.StringVar(win,'64')
         self.esp = tk.StringVar(win,'自动')
         self.reset = tk.BooleanVar(win,False)
-        self.paths = {k:tk.StringVar(win) for k in ('root','avb_key','signed_boot','backup','charging','source','output')}
+        self.paths = {k:tk.StringVar(win) for k in ('root','avb_key','signed_boot','backup','charging','source','output','android_kernel')}
         self.ram = tk.StringVar(win,'12')
         self.scope = tk.StringVar(win,SCOPES[0])
         self.channel = tk.StringVar(win,CHANNELS[0])
@@ -205,7 +205,7 @@ class Toolbox:
         top.pack(fill='x')
         label(top,'TB710FU',size=15,bold=True,color=ACCENT).pack(side='left')
         label(top,'双系统工具箱',size=14,bold=True).pack(side='left',padx=(10,16))
-        label(top,'1.3   ·   Android  +  macOS 27.3',size=10,color=SUB).pack(side='left')
+        label(top,f'{firmware.TOOL_VERSION}   ·   Android  +  macOS 27.3',size=10,color=SUB).pack(side='left')
         self.connect_btn = button(top,'检测设备',self.detect,True)
         self.connect_btn.pack(side='right')
         self.channel_box = ttk.Combobox(top,textvariable=self.channel,values=CHANNELS,width=13,
@@ -365,6 +365,7 @@ class Toolbox:
         if self.busy:
             return
         self.task = key
+        self.paths['android_kernel'].set('')
         self.reset.set(False)
         for other,widget in self.nav.items():
             widget.configure(bg='#245282' if other==key else '#10263E',fg=CARD if other==key else '#D7E6F6')
@@ -417,7 +418,7 @@ class Toolbox:
             row = self._row()
             self.extra = button(row,'更多选项  ▾',self._toggle)
             self.extra.pack(side='left')
-            label(row,'自动匹配本机 boot_a，必要时指定签名或充电文件',size=9,color=SUB).pack(side='left',padx=10)
+            label(row,'默认使用本机内核。可另选同版 Android 内核、签名或充电文件。',size=9,color=SUB).pack(side='left',padx=10)
         elif key=='restore-esp':
             self._file('backup','更新备份目录',True)
         elif key=='twrp-install':
@@ -475,12 +476,14 @@ class Toolbox:
             for row in self.advanced:
                 row.destroy()
             self.advanced = None
+            self.paths['android_kernel'].set('')
             self.extra.configure(text='更多选项  ▾')
         else:
             self._file('signed_boot','已签名 boot_a')
             self._file('avb_key','匹配的 AVB 密钥')
             self._file('charging','ADSP 文件目录',True)
-            self.advanced = self.form.winfo_children()[-3:]
+            self._file('android_kernel','Android 内核')
+            self.advanced = self.form.winfo_children()[-4:]
             self.extra.configure(text='收起选项  ▴')
 
     def _change_mode(self,*_):
@@ -510,6 +513,7 @@ class Toolbox:
             o.root = self._path('root')
         if self.task in ('install','migrate'):
             o.avb_key,o.signed_boot,o.charging = (self._path(k) for k in ('avb_key','signed_boot','charging'))
+            o.android_kernel = self._path('android_kernel')
         if self.task=='restore-esp':
             o.backup = self._path('backup')
         return o
@@ -665,7 +669,7 @@ class Toolbox:
                         self.mode.set(MODES['keep'] if g.mac else MODES['free'])
                         if g.esp and g.mac and info['firmware']:
                             self._pick('update-kernel')
-                            self._append('如需安装 USB8 修复版，请选择「更新 ESP 引导」。只更新内核会保留原菜单。')
+                            self._append('如需更新 Android 内核兼容性，请选择「更新 ESP 引导」。只更新内核会保留原菜单。')
                         elif g.mac and not g.esp:
                             self._pick('migrate')
                         else:
@@ -706,7 +710,7 @@ class Toolbox:
             from bootchain import resident
             self._log('A 槽 UEFI 固件 '+resident(boot,hw.ram_gib)[:16])
         else:
-            self._log('原厂 Android 内核 '+info['android_sha256'][:16])
+            self._log('Android 内核 '+info['android_sha256'][:16])
             self._log(signing_hint(info))
         return device.serial,g,hw,info,device.twrp
 

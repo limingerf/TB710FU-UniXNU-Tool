@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage an unsigned standalone boot_a and the files for one TB710FU ESP.
 
-This is the stock Android v4 path, independent of the older KPMF repacker.
+Use a matching v4 carrier template and optionally a separate Android kernel.
 It reads local files only and never signs, partitions or flashes a device.
 """
 import argparse
@@ -16,11 +16,9 @@ import tomllib
 import zlib
 
 from .check_profile import check, require
+from .tb710fu_android import PAGE, SHIM, boot_header, decode_kernel, image_layout, read_kernel
 from .tb710fu_memory import prepare_pair, publish_stage
 
-PAGE = 4096
-SHIM = "f7ee5e091c70ece86710bcc99256974a66b41134b5b07d77ceea2cfa9f758d16"
-ANDROID = {(0x21FBA00, 0x146FA8CA), (0x21C9A00, 0x146F28BB)}
 PAYLOADS = ("kernel.macho", "kernel.macho.adt", "kernel.macho.gpuaddon",
             "kernel.macho.trustcache", "kernel.macho.vroot", "scratch-data.img")
 
@@ -29,21 +27,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def stock_inputs(boot):
-    require(len(boot) >= PAGE and boot[:8] == b"ANDROID!", "expected stock Android boot image")
-    size, ramdisk, _, header_size = struct.unpack_from("<4I", boot, 8)
-    require(header_size == 1584 and struct.unpack_from("<I", boot, 40)[0] == 4 and
-            ramdisk == 0 and struct.unpack_from("<I", boot, 1580)[0] == 0 and
-            64 <= size <= len(boot) - PAGE, "expected v4 with separate init_boot and vendor_boot")
-    data = boot[PAGE:PAGE+size]
-    if data.startswith(b"\x1f\x8b"):
-        dec = zlib.decompressobj(31)
-        data = dec.decompress(data, 0x2400001)
-        require(dec.eof and not dec.unused_data and not dec.unconsumed_tail, "unexpected Android gzip layout")
-    require(len(data) >= 64 and data[56:60] == b"ARM\x64" and
-            (len(data), struct.unpack_from("<I", data, 4)[0]) in ANDROID,
-            "unrecognised Android Image, verify this build before adding a new boot target")
-    return boot[:PAGE], data
+def stock_inputs(boot, android_kernel=None):
+    # Only the original v4 template supplies the first-stage header. A donor
+    # kernel must never replace its boot arguments or inject a ramdisk.
+    version, page, size, ramdisk, signature = boot_header(boot, len(boot))
+    require(version == 4 and ramdisk == 0 and signature == 0,
+            "expected a v4 template with separate init_boot and vendor_boot")
+    data = read_kernel(android_kernel) if android_kernel else decode_kernel(boot[page:page+size])
+    return boot[:page], data
 
 
 def boot_image(header, shim, fd):
@@ -133,7 +124,7 @@ def charger_files(adsp, adsp_dtb):
 
 
 def prepare(firmware, boot, output, *, unixnu=None, kernel_result=None, grub=None,
-            adsp=None, adsp_dtb=None):
+            adsp=None, adsp_dtb=None, android_kernel=None):
     require(not output.exists() and not output.is_symlink(), "use a new output directory")
     manifest = json.loads((firmware / "profile.json").read_bytes())
     system = manifest["os"]
@@ -144,7 +135,7 @@ def prepare(firmware, boot, output, *, unixnu=None, kernel_result=None, grub=Non
     memory = (firmware / "TBMEM.EFI").read_bytes() if system == "macos" else None
     require(check(fd, menu, ram, system, memory) == manifest, "mismatched FD / menu / memory / profile")
     stock = boot.read_bytes()
-    header, android = stock_inputs(stock)
+    header, android = stock_inputs(stock, android_kernel)
     image = boot_image(header, shim, fd)
     files = {"EFI/TB710FU/MENU.EFI": menu, "EFI/TB710FU/ANDROID.IMG": android}
     files.update(charger_files(adsp, adsp_dtb))
@@ -161,6 +152,9 @@ def prepare(firmware, boot, output, *, unixnu=None, kernel_result=None, grub=Non
     report = dict(profile=manifest, stock_boot_sha256=sha(stock), shim_sha256=sha(shim),
                   boot_unsigned_sha256=sha(image), signed=False, hardware_tested=False,
                   files={name: dict(bytes=len(data), sha256=sha(data)) for name, data in files.items()})
+    entry, span = image_layout(android, len(android))
+    report["android"] = dict(entry_offset=entry, reserved_bytes=span,
+                             separate_kernel=android_kernel is not None)
     if system == "macos":
         report["memory_args"] = policy["arguments"]
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +178,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--firmware", type=Path, required=True, help="one built profile directory")
     parser.add_argument("--stock-boot", type=Path, required=True, help="matching Android boot_a v4 backup")
+    parser.add_argument("--android-kernel", type=Path,
+                        help="use only the kernel from this boot v0-v4 or raw/gzip/LZ4 Image for the ESP")
     parser.add_argument("--output", type=Path, required=True, help="new offline staging directory")
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--unixnu", type=Path, help="the prepared EFI/UniXNU directory")
@@ -194,4 +190,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print(json.dumps(prepare(args.firmware, args.stock_boot, args.output, unixnu=args.unixnu,
                              kernel_result=args.kernel_result, grub=args.grub,
-                             adsp=args.adsp, adsp_dtb=args.adsp_dtb), indent=2))
+                             adsp=args.adsp, adsp_dtb=args.adsp_dtb,
+                             android_kernel=args.android_kernel), indent=2))

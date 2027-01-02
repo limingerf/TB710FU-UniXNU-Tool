@@ -11,23 +11,25 @@ from personalize import ADT, CONFIG, KERNEL, SEED, VROOT, PIN, for_hardware
 from rootfs import sha
 from uefi.check_profile import check
 from uefi.prepare_esp import SHIM, charger_files
+from uefi.tb710fu_android import LIMIT as ANDROID_LIMIT
 
 BASE = Path(__file__).resolve().parent
+TOOL_VERSION = '1.3.1'
 MAINLINE = '469ee3a671ba3ff91cfb29743c3aeb70a7b85d06'
-MENU_COMMIT = 'cdb24c22695bb7abe3a8ddc663c53ec4717a076f'
-MENU_PROFILE = 'USB8'
+MENU_COMMIT = 'bc33f33f5a492dfb945ed540333d0aecacc68021'
+MENU_PROFILE = 'ARM64'
 # Exact build outputs before removing the local CodeView paths. Only these may be kept in place.
 MENU_BUILD = {
-    8: 'a764829eb10dbc40e21630aa61883928d857c0a2d8f61366d5a4ac3791b0bb7c',
-    12: 'e1d52ca8a5f17ec6815c2213d0385553edf3811368716235bb1c08a6fd8fec3e',
+    8: '48e45dfa6b5fe3c7e095d82d7833a3d3c1115bf1ba03723dc9c8acaff5ebc319',
+    12: '18dc2c1bd39a0cbfd09dccb9bd884a689419f0ddd5ba12c558eaf69ab875a20f',
 }
 FIELD_MEMORY = '5475e642a2458338d44f520433f895da00f9767beadffe27d027a00363f00984'
 PROFILE = BASE/'firmware'
 PROFILE_HASHES = {
     8: ('c6d171cd3e3f76e0a82d3c3eb8cdc927bac573c74a9038a4635d8eac34f26ba3',
-        'b918de5d6c399e2574261da89fe56f302d67d0cb1afe5f46f21cc928c27e73f3'),
+        '7b8074e20c8cd0efb52b8f23130851d56d6dde3814723a2576fca5556bc54c3a'),
     12: ('38899e281da6075da54c427cd24ec1b86bc202279702799054d7b4dba144ded7',
-         'aa2e8a5e5ba972d6cbfd157c252ea506d09d8df1dc367f00c253e1c97284f09b'),
+         '966014d1e0ffc56dc14014e376c034b575ad5d3b38d1d8a924e7db7fe3f0aaf1'),
 }
 MEMORY_HASH = '3a32e907a2e974587dcbb72e00e6fd5e8a273a6fcaf958aec83bf68834501376'
 MENU = 'EFI/TB710FU/MENU.EFI'
@@ -71,7 +73,7 @@ class Firmware:
                 'FD、菜单、TBMEM 或 BootShim 与配套 profile.json 不一致')
         if root.resolve()==(PROFILE/f'macos-esp-{ram}gb').resolve():
             require((sha(obj.fd),sha(obj.menu))==PROFILE_HASHES[ram] and sha(obj.app)==MEMORY_HASH,
-                    '内置固件与已核对的 USB8 版本不一致，请检查发布包')
+                    '内置固件与已核对的 ARM64 内核兼容版不一致，请检查发布包')
         return obj
 
     def application_files(self):
@@ -115,6 +117,14 @@ def load_kernel(directory=PROFILE):
     return packed
 
 
+def android_handoff(image, fd_sha):
+    """Check a known first stage separately from the Android Image format."""
+    entry, span = android_ok(image)
+    require(entry != 0 or fd_sha not in {p[0] for p in PROFILE_HASHES.values()},
+            '该 Android 内核从 +0 入口启动，需要新版一级 UEFI。当前载体仅支持 +4，单独更新 ESP 无法替换一级引导。')
+    return entry, span
+
+
 def charging(android, directory=None, default=PROFILE, *, version=None):
     """Several builds use identical kernels. A version match is also needed for automatic ADSP."""
     android_ok(android)
@@ -137,7 +147,7 @@ def existing_apps(volume, hw, fw, *, kernel=None, kernel_only=False):
     require(old_menu[:2] == b'MZ' and r'\EFI\TB710FU\ANDROID.IMG'.encode('utf-16le') in old_menu
             and f'TB710FU ESP macos {hw.ram_gib} GiB'.encode() in old_menu,
             '当前菜单的系统类型或内存规格不匹配')
-    android_ok(volume.read(ANDROID, 36*MIB))
+    android_ok(volume.read(ANDROID, ANDROID_LIMIT))
     require(sha(volume.read(VROOT)) == PIN[VROOT], '当前系统根策略与 27.3 不匹配')
     check_kernel(volume.read(KERNEL))
     for path in (SEED, KERNEL+'.gpuaddon', KERNEL+'.trustcache'):

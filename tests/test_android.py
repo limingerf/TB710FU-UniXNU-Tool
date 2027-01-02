@@ -1,8 +1,11 @@
 """Rooted Android and live FDT checks. No test can contact an adb server."""
 from pathlib import Path
 import shlex
+import socket
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -116,12 +119,12 @@ class AndroidGate(unittest.TestCase):
         d.part = lambda *a,**kw:'/dev/block/sda15'
         self.root.update({'umask 077; mktemp -d /dev/ux.XXXXXXXX':stage,
                           'stat -c %u:%a '+stage:'0:700',
+                          'umask 077; cat > '+stage+'/block':b'',
                           'rm -f '+stage+'/block && rmdir '+stage:'',
                           'sha256sum /sys/firmware/fdt '+stage+'/block':ValueError('read denied')})
-        with patch('transport.subprocess.run',return_value=SimpleNamespace(returncode=0)):
-            with d.writer(Path('.'),g) as write:
-                with self.assertRaisesRegex(ValueError,'核心表'):
-                    write('unixnu',0,bytes(BLOCK))
+        with d.writer(Path('.'),g) as write:
+            with self.assertRaisesRegex(ValueError,'核心表'):
+                write('unixnu',0,bytes(BLOCK))
         self.assertFalse(any(' of=' in x for x in self.commands))
         self.assertIn('rmdir',self.commands[-1])
 
@@ -186,3 +189,94 @@ class AndroidGate(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     tb710fu_tool.main([action,'--mpidrs','0,512,768,1024,1536,1792','--apply'])
             device.assert_not_called()
+
+
+class AdbShellV2Protocol(unittest.TestCase):
+    def _serve(self, handler):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(4)
+        port = srv.getsockname()[1]
+        errors = []
+        def loop():
+            try:
+                conn, _ = srv.accept()
+                with conn:
+                    handler(conn)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                srv.close()
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (t.join(timeout=2), srv.close()))
+        return port, errors
+
+    @staticmethod
+    def _read_msg(conn):
+        n = int(conn.recv(4).decode('ascii'), 16)
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError()
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def test_binary_stdout_and_large_stdin_preserve_lf_crlf_and_ctrl_z(self):
+        # Payload contains all 256 byte values (0x00, 0x0a, 0x0d, 0x1a Ctrl-Z) across multiple chunks.
+        payload = bytes(range(256)) * 300
+        seen = {}
+        def handle(conn):
+            seen['transport'] = self._read_msg(conn)
+            conn.sendall(b'OKAY')
+            seen['shell'] = self._read_msg(conn)
+            conn.sendall(b'OKAY')
+            received = bytearray()
+            while True:
+                hdr = conn.recv(5)
+                while len(hdr) < 5:
+                    hdr += conn.recv(5 - len(hdr))
+                pid, ln = struct.unpack('<BI', hdr)
+                chunk = bytearray()
+                while len(chunk) < ln:
+                    chunk.extend(conn.recv(ln - len(chunk)))
+                if pid == 0:
+                    received.extend(chunk)
+                elif pid == 4:
+                    break
+            seen['stdin'] = bytes(received)
+            conn.sendall(struct.pack('<BI', 1, len(payload)) + payload)
+            conn.sendall(struct.pack('<BI', 3, 1) + bytes([0]))
+        port, errors = self._serve(handle)
+        with patch.dict('os.environ', {'ANDROID_ADB_SERVER_PORT': str(port)}):
+            out = transport.run('adb', '-s', 'TEST0001', 'shell', '-T', 'cat', binary=True, data=payload)
+        self.assertFalse(errors)
+        self.assertEqual(seen['transport'], b'host:transport:TEST0001')
+        self.assertEqual(seen['shell'], b'shell,v2,raw:cat')
+        self.assertEqual(seen['stdin'], payload)
+        self.assertEqual(out, payload)
+
+    def test_nonzero_exit_stderr_and_truncated_stream_fail_closed(self):
+        def fail_exit(conn):
+            self._read_msg(conn)
+            conn.sendall(b'OKAY')
+            self._read_msg(conn)
+            conn.sendall(b'OKAY')
+            conn.sendall(struct.pack('<BI', 2, 11) + b'su: denied\n')
+            conn.sendall(struct.pack('<BI', 3, 1) + bytes([13]))
+        port, _ = self._serve(fail_exit)
+        with patch.dict('os.environ', {'ANDROID_ADB_SERVER_PORT': str(port)}):
+            with self.assertRaisesRegex(ValueError, 'su: denied'):
+                transport.run('adb', '-s', 'TEST0001', 'shell', '-T', 'id -u')
+
+        def drop_before_exit(conn):
+            self._read_msg(conn)
+            conn.sendall(b'OKAY')
+            self._read_msg(conn)
+            conn.sendall(b'OKAY')
+            conn.sendall(struct.pack('<BI', 1, 4) + b'part')
+        port2, _ = self._serve(drop_before_exit)
+        with patch.dict('os.environ', {'ANDROID_ADB_SERVER_PORT': str(port2)}):
+            with self.assertRaisesRegex(ValueError, '意外中断'):
+                transport.run('adb', '-s', 'TEST0001', 'shell', '-T', 'cat /sys/firmware/fdt', binary=True)

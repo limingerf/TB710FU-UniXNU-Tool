@@ -132,15 +132,15 @@ class TransportGuards(unittest.TestCase):
         d.sh = lambda cmd,**kwargs: (reply if cmd.startswith('sha256sum') else
                                      '0:700' if cmd.startswith('stat ') else '/dev/ux.X0aBc815')
         d.read = lambda *args: page
-        with TemporaryDirectory() as tmp, patch('transport.subprocess.run') as send:
-            send.return_value.returncode = 0
+        with TemporaryDirectory() as tmp, patch('transport.run', return_value=b'') as send:
             folder = Path(tmp)
             with d.writer(folder,g) as write:
                 write('unixnu',g.mac.blocks-200000,page)
                 self.assertFalse((folder/'upload.tmp').exists())
-            self.assertEqual(send.call_args.kwargs['input'],page)
-            self.assertIn('-T',send.call_args.args[0])
-            self.assertNotIn(page,send.call_args.args[0])
+            self.assertEqual(send.call_args.kwargs['data'],page)
+            self.assertTrue(send.call_args.kwargs['binary'])
+            self.assertIn('-T',send.call_args.args)
+            self.assertNotIn(page,send.call_args.args)
 
     def test_device_allowlist_and_ranges(self):
         d = object.__new__(transport.Device)

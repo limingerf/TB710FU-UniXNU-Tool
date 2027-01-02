@@ -1,4 +1,4 @@
-﻿TB710FU 双系统工具箱 1.3.1  |  精简包使用说明
+﻿TB710FU 双系统工具箱 1.3.2  |  精简包使用说明
 适用于 Windows 64 位电脑和已解锁 Bootloader 的 TB710FU 平板（A 槽）
 
 这次只更新了精简包，1.3 的七卷根镜像可以继续用。
@@ -12,14 +12,14 @@
 • 已经有双系统，只想更新启动菜单或 macOS 内核
   只下载精简包，不用下载根镜像。更新这次 UEFI 修复请选择「更新 ESP 引导」。
 • 从旧版双槽 27.3 迁移，保留原有账户和文件
-  先用精简包选「迁移旧版并保留 Data」。预检通过即可沿用原系统，不需要 7 卷。
+  先用精简包选「迁移旧版保留 Data」。预检通过即可沿用原系统，不需要 7 卷。
 • 已经有 TB710FU-ESP-Toolbox-1.3-Windows-x64-Offline.zip
   旧完整包仍是 1.3。要用新版安装，可把旧包 root_image 里的 unixnu_minimal.apfs.zst
   复制到新版精简包的 root_image。不必重下七卷。只更新 ESP 时无需复制镜像。
 
 第 1 步  解压工具箱
 
-把 TB710FU-ESP-Toolbox-1.3.1-Windows-x64.zip 完整解压到电脑上。
+把 TB710FU-ESP-Toolbox-1.3.2-Windows-x64.zip 完整解压到电脑上。
 打开解压后的文件夹，找到「启动TB710FU工具箱.cmd」。和它放在一起的
 「root_image」文件夹就是根镜像要放的地方。不要在压缩包预览窗口里运行。
 
@@ -27,7 +27,7 @@
 
 把以下 7 个文件原样复制到 root_image 里。不要改名，不用解压，也不用合并。
 
-TB710FU-ESP-Toolbox-1.3.1-Windows-x64\
+TB710FU-ESP-Toolbox-1.3.2-Windows-x64\
 ├─ 启动TB710FU工具箱.cmd
 ├─ 工具箱简易教程.html
 └─ root_image\

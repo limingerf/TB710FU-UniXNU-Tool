@@ -11,6 +11,9 @@ def smoke():
     exceptions = []
     window.report_callback_exception = lambda _,error,tb: exceptions.append(error)
     app = desktop.Toolbox(window)
+    assert len(desktop.ACTION_GROUPS)==4 and len(desktop.ACTIONS)==11
+    if app.companion_btn is not None:
+        assert '更新 OPD 控制面板' in app.companion_btn.cget('text')
     for key in desktop.ACTIONS:
         app._pick(key)
         if key in ('install','migrate'):
@@ -20,6 +23,12 @@ def smoke():
             assert app._options().android_kernel.name=='sample-boot.img'
             app._toggle()
             assert app._options().android_kernel is None
+        if key=='fastboot-esp':
+            assert app.fb_extra_box is None
+            app._toggle_fb_extra()
+            assert app.fb_extra_box is not None
+            app._toggle_fb_extra()
+            assert app.fb_extra_box is None
         app._set_busy(True)
         assert app.apply_btn.cget('state')=='disabled'
         app._set_busy(False)
@@ -36,10 +45,13 @@ def smoke():
     assert app.connected is None and app.channel.get()=='TWRP'
     app._pick('install')
     app.mode.set(desktop.MODES['rebuild'])
+    assert app.warn_slot.winfo_children()
     app.gib.set('96')
     app.esp.set('320')
     options = app._options()
     assert options.mode=='rebuild' and options.gib==96 and options.esp_mib==320 and options.dry_run
+    app._clear_logs()
+    assert '已清空运行记录' in app.text.get('1.0','end')
     assert app.connected is None and not exceptions
     if sys.platform=='win32':
         assert ctypes.CDLL(str(firmware.BASE/'tools/libzstd.dll')).ZSTD_versionNumber() >= 10400

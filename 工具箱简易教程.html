@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>TB710FU 工具箱 1.3.1 · 简易教程</title>
+<title>TB710FU 工具箱 1.3.2 · 简易教程</title>
 <style>
 :root{--ink:#112941;--sub:#485f74;--brand:#075b55;--deep:#0c2b3b;--tint:#d9f6ed;--edge:#d7e2e7;--warn:#873813;--paper:#f4f7f8}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.75 "Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;overflow-wrap:anywhere}
@@ -52,7 +52,7 @@ footer>div{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;bo
 </head>
 <body>
 <header id="top"><div>
-<div class="top"><span class="brand">TB710FU　/　双系统工具箱 1.3.1</span><span class="badge">Windows x64　·　macOS 27.3　·　UEFI #18 菜单</span></div>
+<div class="top"><span class="brand">TB710FU　/　双系统工具箱 1.3.2</span><span class="badge">Windows x64　·　macOS 27.3　·　UEFI #20 菜单（关机充电开关 + EDL 修复）</span></div>
 <h1>第一次用工具箱，从这里开始</h1>
 <p>电脑上操作，平板用 USB 数据线连接。先按你要做的事选下载内容，再按下面的顺序操作。</p>
 <nav aria-label="按任务跳转">
@@ -65,7 +65,7 @@ footer>div{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;bo
 <section id="download">
 <h2><span class="num">01</span>先选一个工具包</h2>
 <div class="pair">
-<div class="pack"><strong>精简包</strong><code>TB710FU-ESP-Toolbox-1.3.1-Windows-x64.zip</code>
+<div class="pack"><strong>精简包</strong><code>TB710FU-ESP-Toolbox-1.3.2-Windows-x64.zip</code>
 适合维护、迁移和分开下载。<b>新装时还需要 7 个根镜像分卷。</b>根镜像就是 macOS 安装用的系统文件。</div>
 <div class="pack"><strong>已有 1.3 完整离线包</strong><code>TB710FU-ESP-Toolbox-1.3-Windows-x64-Offline.zip</code>
 旧包里的菜单是 1.3。要用新版安装，可把旧包 <code>root_image</code> 中的 <code>unixnu_minimal.apfs.zst</code> 复制到新版精简包的同名目录。<b>不用再下七卷。</b></div>
@@ -120,10 +120,10 @@ footer>div{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;bo
 </ol>
 <div class="call warn"><b>会清空数据的操作</b>　「清空并重建 Android」会删除安卓应用、照片和内部存储文件。只有这种情况需要 9008 和对应的电脑驱动。先另存资料，再按提示操作。重装已有 macOS 也会重置它的账户和文件。</div>
 </article>
-<article id="move"><h3><span class="step">旧双槽</span>迁移旧版并保留 Data</h3>
-<p>适用于旧版双槽安装的 macOS 27.3。先按<a href="#connect">第 3 步</a>检测，再选择「迁移旧版并保留 Data」。Data 是原来的账户和个人文件。确认预检显示保留数据。迁移不重新选择容量，也不需要重建 Android。布局不匹配时先停下，别改选全新安装。</p></article>
+<article id="move"><h3><span class="step">旧双槽</span>迁移旧版保留 Data</h3>
+<p>适用于旧版双槽安装的 macOS 27.3。先按<a href="#connect">第 3 步</a>检测，再选择「迁移旧版保留 Data」。Data 是原来的账户和个人文件。确认预检显示保留数据。迁移不重新选择容量，也不需要重建 Android。布局不匹配时先停下，别改选全新安装。</p></article>
 <article id="update"><h3><span class="step">已有单槽</span>更新 ESP 引导 / 更新 macOS 内核</h3>
-<p>ESP 是存放启动菜单和引导文件的小分区。按<a href="#connect">第 3 步</a>用 Android root 检测。<em>要安装这次 Android 内核兼容性修复，请手动选「更新 ESP 引导」。</em>「更新 macOS 内核」会保留原来的菜单。两种维护都不用重装系统，不用七卷，也不用 9008。</p>
+<p>ESP 是存放启动菜单和引导文件的小分区。按<a href="#connect">第 3 步</a>用 Android root 检测。<em>要安装这次 Android 内核兼容性修复，请确认选中「更新 ESP 引导」。</em>「更新 macOS 内核」会保留原来的菜单。两种维护都不用重装系统，不用七卷，也不用 9008。</p>
 <p>通常直接沿用本机的 Android 内核。新版菜单支持更多文件长度，包括超过 36 MiB 的兼容内核。若提示入口为 <code>+0</code>，请先停下。原一级引导只支持 <code>+4</code>，单独更新 ESP 不会更换一级引导。</p></article>
 </section>
 <section id="finish">

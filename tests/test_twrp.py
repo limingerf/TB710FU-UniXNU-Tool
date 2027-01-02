@@ -107,14 +107,14 @@ class LiveRecovery(unittest.TestCase):
         stage = '/dev/ux.X0aBc815'
         page = bytes(BLOCK)
         self.props.update({'umask 077; mktemp -d /dev/ux.XXXXXXXX':stage,
+                           'umask 077; cat > '+stage+'/block':b'',
                            'stat -c %u:%a '+stage:'0:700','rm -f '+stage+'/block && rmdir '+stage:'',
                            'sha256sum /sys/firmware/fdt '+stage+'/block':
                                HW.fdt_sha256+'  /sys/firmware/fdt\n'+sha(page)+'  '+stage+'/block'})
-        with patch('transport.subprocess.run',return_value=SimpleNamespace(returncode=0)):
-            with d.writer(Path('.'),g) as write:
-                self.props[transport.LOCK_QUERY] = LOCKED
-                with self.assertRaises(transport.LockedDevice):
-                    write('unixnu',0,page)
+        with d.writer(Path('.'),g) as write:
+            self.props[transport.LOCK_QUERY] = LOCKED
+            with self.assertRaises(transport.LockedDevice):
+                write('unixnu',0,page)
         self.assertFalse(any(' of=' in c for c in self.calls))
 
     def test_twrp_rebuild_uses_checked_vendor_not_recovery_fstab(self):
@@ -212,9 +212,15 @@ class BootloaderChecks(unittest.TestCase):
                           ('partition-size:esp',511*MIB)]:
             with self.subTest(key=key),patch.dict(self.state,{key:value}),self.assertRaises(ValueError):
                 self.d.probe()
-        for output in ('','USB error',MISSING+'\nUSB error',MISSING+'\n'+MISSING,"FAILED (remote: 'unknown command')"):
+        self.assertEqual(twrp._field('partition-size:esp',0,
+                         "getvar:partition-size:esp         FAILED (remote: 'GetVar Variable Not found')\nFinished. Total time: 0.005s"),0)
+        self.assertEqual(twrp._field('partition-size:esp',0,'partition-size:esp:  0x1FF00000\nFinished. Total time: 0.004s'),0x1FF00000)
+        for rc,output in ((1,''),(0,''),(1,'USB error'),(1,MISSING+'\nUSB error'),(0,MISSING+'\nUSB error'),
+                          (1,MISSING+'\n'+MISSING),(0,"FAILED (remote: 'unknown command')"),
+                          (1,"FAILED (remote: 'unknown command')"),
+                          (0,"partition-size:esp: 0x1FF00000\nFAILED (remote: 'GetVar Variable Not found')")):
             with self.assertRaises(ValueError):
-                twrp._field('partition-size:esp',1,output)
+                twrp._field('partition-size:esp',rc,output)
 
     def test_recovery_only_no_unlock_commands_or_other_slots(self):
         for args in [('reboot',),('reboot','bootloader'),('set_active','a'),('flashing','unlock'),

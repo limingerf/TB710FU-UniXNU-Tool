@@ -384,15 +384,19 @@ def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=N
             files[firmware.ANDROID] = android
             pair = firmware.charging(android,opt.charging,opt.firmware,version=info['version'])
             prior_pair = False
+            has_cfg = False
             if original:
                 with espfs.volume(original) as fs:
                     prior_pair = fs.contains(firmware.ADSP) or fs.contains(firmware.DTB)
+                    has_cfg = fs.contains(firmware.CFG)
                     if prior_pair and not pair:
                         require(fs.contains(firmware.ADSP) and fs.contains(firmware.DTB) and
                                 fs.contains(firmware.ANDROID) and fs.read(firmware.ANDROID)==android,
                                 '既有充电固件与该 Android 内核无法配对，请提供同版两件套')
                     if fs.contains(firmware.STATE):
                         pair.pop(firmware.STATE,None)
+            if not has_cfg:
+                files[firmware.CFG] = firmware.DEFAULT_CFG
             files.update(pair)
             log('保留或配置同版 ADSP 关机充电' if pair or prior_pair else
                 '未提供同版 ADSP 两件套，本次不安装关机充电固件')

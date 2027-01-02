@@ -13,10 +13,10 @@ from layout import digest, require
 from personalize import template
 from rootfs import sha
 
-TOOL_BASE = 'c75ffd453599a18f9e6df37692ee72cc5c6fa30d'
+TOOL_BASE = 'fd03cbf04c53b3eb3dcfdd302d2893d5545f6fc0'
 UEFI_TREE = 'db65e099845076db3a8f80d8a7d56977b6478e5a'
-MENU_BASE = '0ff3b12bf4828fda5ca5f046c8a01dffbaf0c548'
-MENU_TREE = '6e600723e1077f36e00e946b3349e628b42f6141'
+MENU_BASE = '2ae5ef86fed55306b45f71afe622c68b78dc7572'
+MENU_TREE = '6475275a2fda1f5b302779e783afea9698bab19b'
 
 
 def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
@@ -25,7 +25,7 @@ def inspect_assets(directory=firmware.PROFILE, *, log=print, official=True):
     if official:
         result.update(uefi=firmware.MAINLINE, uefi_tree=UEFI_TREE,
                       menu_commit=firmware.MENU_COMMIT, menu_tree=MENU_TREE, menu_base=MENU_BASE,
-                      menu_profile=firmware.MENU_PROFILE, menu_pr=18,
+                      menu_profile=firmware.MENU_PROFILE, menu_pr=20,
                       display_opd=dict(pr=142, head='c73016dde1a7b930baf114d082b15709ea687c27',
                                        compared_changes=15, binary_source='local A-slot build'))
         result['transport'] = dict(cpu='/sys/firmware/fdt',android='adb shell su -c',

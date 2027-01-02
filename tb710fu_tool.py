@@ -7,24 +7,26 @@ import sys
 import enrollment
 from pathlib import Path
 
-from firmware import PROFILE
+from firmware import MENU_PROFILE, PROFILE
 from hardware_profile import HardwareInfo, disabled_for_mpidrs, parse_mpidrs_arg
 from layout import require
 from offline import Offline, offline_gpt, patch_esp
-from transport import Device
+from transport import Device, read_fdt
 from workflow import Options, TITLES, choose_plan, describe_plan, confirm_message, run_action
 
-VERSION = '27.3 · ESP 1.2'
+VERSION = f'27.3 · ESP 1.3 · {MENU_PROFILE}'
 
 
 def parser():
     p = argparse.ArgumentParser(description='TB710FU 单槽 ESP 工具箱 '+VERSION+
-        '。一键刷机须从 Android A 槽启动，授权 ADB Shell root 并能读取 /sys/firmware/fdt。',allow_abbrev=False)
-    p.add_argument('action', nargs='?',choices=['gui',*TITLES,'patch-esp','fastboot-esp','assets','verify-package'],default='gui',
+        '。仅支持已解锁的 A 槽。Android root 或 TWRP 必须能读取 /sys/firmware/fdt。',allow_abbrev=False)
+    p.add_argument('action', nargs='?',choices=['gui',*TITLES,'fdt','patch-esp','fastboot-esp','twrp-install','assets','verify-package'],default='gui',
                    help='不指定操作时启动桌面工具箱。CLI 默认只读，写入需 --apply 和现场确认')
     intent = p.add_mutually_exclusive_group()
     intent.add_argument('--apply',action='store_true',help='执行设备写入或导出待签名 boot_a')
     intent.add_argument('--dry-run',action='store_true',help='只读，完整预检但不写平板')
+    p.add_argument('--twrp',action='store_true',help='从已启动的 TWRP 读取本机 FDT 和操作，不刷入 Recovery')
+    p.add_argument('--from-android',action='store_true',help='仅 twrp-install，从无 root 的 Android 开始。默认在 Bootloader Fastboot 开始')
     p.add_argument('--gib',type=int,help='unixnu 整 GiB 总量，不含 ESP')
     p.add_argument('--esp-mib',type=int,help='新 ESP 大小，默认 512 MiB。已有 ESP 自动复用')
     p.add_argument('--mode',choices=('free','rebuild','keep','migrate'),default='free',
@@ -33,7 +35,7 @@ def parser():
     p.add_argument('--no-android-reboot',action='store_true',help='保留 Android 时，若映射未刷新则等手动重启。重建须进 9008')
     p.add_argument('--serial',help='限定设备序列号。离线模板生成时指定 8 位序列号')
     p.add_argument('--ram',type=int,choices=(8,12),help='离线内存规格，在线仅用于核对')
-    p.add_argument('--root',type=Path,help='27.3 根镜像 .img / .zst')
+    p.add_argument('--root',type=Path,help='27.3 完整根镜像 .img / .zst，或 7 个分卷中的 .001')
     p.add_argument('--username',help='首次安装的 macOS 管理员短用户名，可在执行时输入')
     p.add_argument('--no-pin',action='store_true',help='首次安装使用系统密码和屏幕键盘，跳过 PIN 设置')
     p.add_argument('--firmware',type=Path,default=PROFILE,help='主线 macos-esp-*gb 和 A 槽内核目录')
@@ -63,6 +65,38 @@ def main(argv=None):
     args = parser().parse_args(argv)
     action = args.action
     require(action=='install' or (args.username is None and not args.no_pin),'账户选项仅适用于 install')
+    require(not args.from_android or action=='twrp-install','--from-android 仅用于 twrp-install')
+    require(not args.twrp or (not args.offline and (action in (*TITLES,'fdt') or (action=='fastboot-esp' and args.apply))),
+            '--twrp 仅用于已进入 TWRP 的在线任务，不会刷入 TWRP')
+    if action=='fdt':
+        defaults = vars(parser().parse_args([action]))
+        require(all(k in ('serial','dry_run','twrp','json') or v==defaults[k] for k,v in vars(args).items()),
+                '核心表检测仅支持 --serial、--twrp、--dry-run 和 --json，不接受刷写或离线参数')
+        result = read_fdt(args.serial,twrp=args.twrp,log=(lambda _:None) if args.json else print)
+        if args.json:
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+        return result
+    if action=='twrp-install':
+        import twrp
+        defaults = vars(parser().parse_args([action]))
+        allowed = {'serial','apply','dry_run','from_android','json'}
+        require(all(k in allowed or v==defaults[k] for k,v in vars(args).items()),
+                'TWRP 准备不能混用安装、签名、分区、ESP 或离线参数')
+        def authorize(message,serial):
+            print(message, file=sys.stderr)
+            target = 'TWRP '+serial
+            print(f'输入 {target} 继续，回车取消 > ',end='',flush=True,file=sys.stderr)
+            return input().strip()==target
+        device = twrp.prepare(args.serial,apply=args.apply,from_android=args.from_android,confirm=authorize,
+                              log=(lambda _:None) if args.json else print)
+        result = dict(dry_run=not args.apply,from_android=args.from_android,sha256=twrp.IMAGE_SHA,
+                      recovery_verified=device is not None)
+        if device:
+            hw = device.hardware()
+            result.update(mpidrs=list(hw.mpidrs),ram_gib=hw.ram_gib,cpu_source='/sys/firmware/fdt')
+        if args.json:
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+        return result
     if action=='gui':
         require(not args.apply and not args.dry_run, '图形界面请直接运行，无需执行参数')
         from desktop import launch
@@ -92,7 +126,7 @@ def main(argv=None):
             print(message)
             target = 'ESP '+serial
             return input(f'输入 {target} 继续，回车取消 > ').strip()==target
-        result = maintain(args.serial,source=args.source_esp,backup=args.backup,
+        result = maintain(args.serial,twrp=args.twrp,source=args.source_esp,backup=args.backup,
                         kernel=args.include_kernel,kernel_only=args.kernel_only,apply=args.apply,
                         confirm=ask,log=(lambda _:None) if args.json else print)
         if args.json:
@@ -128,9 +162,9 @@ def main(argv=None):
             ids = parse_mpidrs_arg(args.mpidrs)
             hw = HardwareInfo(args.ram,'离线',ids,disabled_for_mpidrs(ids),'offline')
             d = Offline(args.offline,hw,args.serial,args.stock_zip)
-            log('仅验证本地文件，未连接设备。没有验证 Android root、实时核心表和设备写入条件。')
+            log('仅验证本地文件，未连接设备。没有验证解锁状态、实时核心表和设备写入条件。')
         else:
-            d = Device(args.serial)
+            d = Device(args.serial,twrp=args.twrp)
         password = pin = None
         if action=='install':
             opt.username = enrollment.validate_name(args.username if args.username is not None else 'tb710fu')

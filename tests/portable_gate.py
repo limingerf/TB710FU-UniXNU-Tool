@@ -1,43 +1,55 @@
-"""Smoke test inside the isolated portable Python, no adb, USB or unit-test framework required."""
+"""Run in the isolated portable runtime. No external process or USB access allowed."""
 import subprocess
 import shlex
 
+import edl
 import tb710fu_tool
 import transport
-import edl
+import twrp
 
 
 def smoke():
     calls = []
     props = {'getprop ro.product.device':'TB710FU', 'getprop ro.product.model':'TB710FU',
              'getprop ro.boot.slot_suffix':'_a','getprop ro.bootmode':'unknown',
-             'getprop sys.boot_completed':'1'}
+             'getprop sys.boot_completed':'1','getprop ro.twrp.boot':'1','getprop ro.twrp.version':'3.7.1_16-Lenovo Xiaoxin Pad Pro GT',
+             'getprop ro.twrp.fastbootd':'0','test -x /system/bin/twrp && echo OK':'OK'}
     def fake(*args,**kwargs):
         if args[1:]==('devices',):
-            return 'List of devices attached\nTEST0001\tdevice\n'
+            return 'List of devices attached\nTEST0001\t'+('recovery' if recovery else 'device')+'\n'
         assert args[1:5]==('-s','TEST0001','shell','-T')
         cmd = args[-1]
         if cmd in props:
             return props[cmd]
-        parts = shlex.split(cmd)
-        assert parts[:2]==['su','-c']
-        calls.append(parts[2])
+        if not recovery:
+            parts = shlex.split(cmd)
+            assert parts[:2]==['su','-c']
+            cmd = parts[2]
+        assert 'su ' not in cmd
+        calls.append(cmd)
         return {'id -u':'0','bootctl get-current-slot 2>/dev/null || true':'0',
-                'cat /sys/firmware/fdt':b'', 'cat /proc/meminfo':'MemTotal: 11800000 kB'}[parts[2]]
+                'cat /sys/firmware/fdt':b'', 'cat /proc/meminfo':'MemTotal: 11800000 kB'}[cmd]
     def forbidden(*args,**kwargs):
         raise AssertionError('no processes or USB commands allowed')
-    assert len(edl.verify_files())==5
+    assert len(edl.verify_files())==5 and twrp.inspect()['bytes']==100*1024*1024
     old,launch = transport.run,subprocess.run
     transport.run,subprocess.run = fake,forbidden
     try:
-        for op in ('install','partition','migrate','update-uefi','update-kernel','restore-esp','resume','fastboot-esp'):
-            calls.clear()
-            try:
-                tb710fu_tool.main([op,'--apply'])
-            except ValueError as exc:
-                assert '核心表' in str(exc) and 'cat /sys/firmware/fdt' in calls, (op,str(exc))
-            else:
-                raise AssertionError(op+' allowed an unreadable FDT')
+        for recovery in (False,True):
+            for locked in (True,False):
+                props[transport.LOCK_QUERY] = ('BEGIN\n1\nlocked\ngreen\nEND' if locked else
+                                               'BEGIN\n0\nunlocked\norange\nEND')
+                for op in ('install','partition','migrate','update-uefi','update-kernel','restore-esp','resume','fastboot-esp'):
+                    calls.clear()
+                    try:
+                        tb710fu_tool.main([op,'--apply']+(['--twrp'] if recovery else []))
+                    except ValueError as exc:
+                        if locked:
+                            assert '解锁' in str(exc) and not calls, (op,str(exc))
+                        else:
+                            assert '核心表' in str(exc) and 'cat /sys/firmware/fdt' in calls, (op,str(exc))
+                    else:
+                        raise AssertionError(op+' allowed a locked device or unreadable FDT')
     finally:
         transport.run,subprocess.run = old,launch
     print('FDT GATE OK')

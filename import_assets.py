@@ -9,15 +9,15 @@ from uefi.check_profile import check
 
 from espfs import volume
 from firmware import (PROFILE, KERNEL, ANDROID, ADSP, DTB, ZUXOS_470, BUILD_470, Firmware,
-                      charging, load_kernel, sha, require, PROFILE_HASHES, USB7_BUILD)
+                      charging, load_kernel, sha, require, PROFILE_HASHES, MENU_BUILD)
 from layout import digest
 
 
-def apply_usb7(profile, menu):
-    """Use the validated USB7 menu, keeping the existing signed-boot inputs byte-identical."""
+def apply_menu(profile, menu):
+    """Use the validated USB8 menu, keeping the existing signed-boot inputs byte-identical."""
     size = int(profile.name.split('-')[-1][:-2])
     raw = menu.read_bytes()
-    if sha(raw) == USB7_BUILD[size]:
+    if sha(raw) == MENU_BUILD[size]:
         # Remove only the absolute path in the CodeView record of these two unsigned builds.
         pe = struct.unpack_from('<I',raw,60)[0]
         rsds = raw.index(b'RSDS')
@@ -29,7 +29,7 @@ def apply_usb7(profile, menu):
         require(end==rsds+196 and raw[:end].endswith(b'Tb710fuMacMenu.pdb'),'菜单调试信息不符')
         raw = raw[:rsds+24]+b'Tb710fuMacMenu.pdb'.ljust(172,b'\0')+raw[end:]
     fd = (profile/'SILICIUM_UEFI.fd').read_bytes()
-    require((sha(fd),sha(raw)) == PROFILE_HASHES[size],'未识别的主线载体或 USB7 菜单')
+    require((sha(fd),sha(raw)) == PROFILE_HASHES[size],'未识别的主线载体或 USB8 菜单')
     report = check(fd,raw,size,'macos',(profile/'TBMEM.EFI').read_bytes())
     (profile/'MENU.EFI').write_bytes(raw)
     (profile/'profile.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8')
@@ -56,8 +56,10 @@ def import_assets(reference, artifacts, output, *, include_charging=False, menus
             for f in ('profile.json','BootShim.bin','SILICIUM_UEFI.fd','MENU.EFI','TBMEM.EFI'):
                 shutil.copyfile(artifacts/name/f, dest/f)
             if menus:
-                apply_usb7(dest,Path(menus)/name/'MENU.EFI')
-            Firmware.load(size, stage)
+                apply_menu(dest,Path(menus)/name/'MENU.EFI')
+            fw = Firmware.load(size, stage)
+            require((sha(fw.fd),sha(fw.menu)) == PROFILE_HASHES[size],
+                    f'{size} GiB 固件不匹配，请用 --menus 指定 USB8 修复版菜单')
         (stage/'kernel.macho.lzma').write_bytes(kernel)
         fields = ('tag','board','tree','slot','layout','prelink_sha256','kernel_uuid')
         report = {**{k:manifest[k] for k in fields}, 'files':{KERNEL:manifest['files'][KERNEL]}}
@@ -86,7 +88,7 @@ if __name__ == '__main__':
     cli.add_argument('--reference', required=True, type=Path, help='esp.img + verification.json 目录')
     cli.add_argument('--artifacts', required=True, type=Path, help='包含两套 macos-esp-*gb 的目录')
     cli.add_argument('--output', type=Path, default=PROFILE)
-    cli.add_argument('--menus', type=Path, help='两档 USB7 菜单所在目录，仅替换 MENU.EFI')
+    cli.add_argument('--menus', type=Path, help='两档 USB8 菜单所在目录，仅替换 MENU.EFI')
     cli.add_argument('--charging', action='store_true', help='同时导入与 .470 原厂 Image 匹配的 ADSP 两件套')
     options = cli.parse_args()
     print('已核验文件数', import_assets(options.reference, options.artifacts, options.output,

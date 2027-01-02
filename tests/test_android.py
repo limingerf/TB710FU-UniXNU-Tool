@@ -28,6 +28,7 @@ class AndroidGate(unittest.TestCase):
     def setUp(self):
         self.commands = []
         self.plain = {
+            transport.LOCK_QUERY:'BEGIN\n0\nunlocked\norange\nEND',
             'getprop ro.product.model':'iPA2691', 'getprop ro.product.device':'TB710FU',
             'getprop sys.boot_completed':'1', 'getprop ro.bootmode':'unknown',
             'getprop ro.boot.slot_suffix':'_a',

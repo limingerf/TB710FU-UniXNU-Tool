@@ -7,6 +7,9 @@
 /tests/*.py text eol=lf
 /uefi/* text eol=lf
 *.md text eol=lf
+/工具箱简易教程.html text eol=lf
+/精简包使用说明.txt text eol=crlf
 .gitignore text eol=lf
 .gitattributes text eol=lf
 /tests/*.cpp text eol=lf
+/tools/reproduce_twrp.py text eol=lf

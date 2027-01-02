@@ -13,20 +13,46 @@ V2_HEADER = 'd93a00b589d64b7e0757aa40288aaa927a5364382ec5a0dd08faa3629d9a7d8b'
 VROOT_SHA = '49da45a7bbc6360f50bb3efabae7dc0842513b701bbb1d297cd3bd333923cb68'
 ROW = struct.Struct('<32sQQII32s40s')
 
+# Raw slices of the same compressed 27.3 image included in the offline kit.
+ZST_NAME = 'unixnu_minimal.apfs.zst'
+PART_SPECS = (
+    (1992294400, '10382006948be761a01214690fcf663381111b448c9b2c3a727906e5ab50d95a'),
+    (1992294400, '5ef34cecd5f52eee3b5dc975973be6a88988c13c82a66e9217b317de2a457fb8'),
+    (1992294400, 'bad1d9a7ed086fc8b9c220d4a733aac3489541f570305c9078074dee2082b98b'),
+    (1992294400, '9b03dc2a792c914d871e4c7ecb7b9cd664f653c4d46403143748d7a1471d02d6'),
+    (1992294400, 'fda86d660c4ac137e31821e7be29d5ff7cb2b88ff4f2fdafdbc3aa2fddfb8ca7'),
+    (1992294400, '6090a080ede88cedb49de59b91cb4ed2e6bd93987daec70781aed7be346a0e1f'),
+    (1408467905, '6196ea85522be87ad04ac84b3ce5e080d0e4fc3bfe427398bc5f49914a73404e'),
+)
+PART_NAMES = tuple(f'{ZST_NAME}.{i:03d}' for i in range(1,len(PART_SPECS)+1))
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _part_paths(folder):
+    paths = tuple(folder/name for name in PART_NAMES)
+    for part,(size,_) in zip(paths, PART_SPECS):
+        require(part.is_file() and not part.is_symlink(), f'缺少根镜像分卷 {part.name}，请将 7 卷原样放在同一目录')
+        require(part.stat().st_size == size, f'根镜像分卷 {part.name} 大小不符，请重新下载这一卷')
+    return paths
+
+
 def find_root_image(path=None, base=BASE):
     if path:
         p = Path(path).expanduser().resolve()
-        require(p.is_file(), f'根镜像不存在，需提供原始 img 或 zst 文件，收到 {p}')
+        if p.name.lower() in PART_NAMES:
+            return _part_paths(p.parent)[0]
+        require(p.is_file(), f'根镜像不存在，请选择完整镜像或第一个分卷，收到 {p}')
         return p
     choices = []
     for folder in (base / 'root_image', base / 'images'):
-        if folder.exists():
-            choices.extend(p for p in sorted(folder.iterdir()) if p.is_file() and
+        if folder.is_dir():
+            files = sorted(folder.iterdir())
+            if any(p.name.lower() in PART_NAMES for p in files):
+                choices.append(_part_paths(folder)[0])
+            choices.extend(p for p in files if p.is_file() and
                            p.suffix.lower() in ('.zst', '.img', '.apfs') and p.name.startswith(('unixnu', 'userdata-root')))
     require(len(choices) <= 1, '检测到多份根镜像，请明确选择其中一个文件')
     if choices:
@@ -35,7 +61,7 @@ def find_root_image(path=None, base=BASE):
     original = base.parent / 'userdata-root.img'
     if original.is_file() and original.stat().st_size in (V1_BYTES, ROOT_BYTES):
         return original
-    raise ValueError('缺少 27.3 根镜像。请放入 root_image 文件夹或手动选择 .zst / .img 文件')
+    raise ValueError('请将 27.3 根镜像的 7 个分卷直接放入 root_image，或手动选择完整 .zst / .img 文件')
 
 
 def _v1_manifest(path, policies):
@@ -88,6 +114,21 @@ def _tables(path, groups, log):
     return out
 
 
+def _compressed_blocks(path):
+    # A volume boundary can occur inside a Zstd frame. Keep a single decompressor.
+    split = path.name.lower() in PART_NAMES
+    paths = _part_paths(path.parent) if split else (path,)
+    for i,part in enumerate(paths):
+        digest = hashlib.sha256() if split else None
+        with part.open('rb') as stream:
+            while data := stream.read(2*MIB):
+                if digest is not None:
+                    digest.update(data)
+                yield data,part.name
+        if digest is not None:
+            require(digest.hexdigest()==PART_SPECS[i][1], f'根镜像分卷 {part.name} 校验失败，请重新下载这一卷')
+
+
 def _zstd(path):
     class Buffer(ct.Structure):
         _fields_ = [('ptr', ct.c_void_p), ('size', ct.c_size_t), ('pos', ct.c_size_t)]
@@ -109,16 +150,15 @@ def _zstd(path):
     try:
         result = z.ZSTD_initDStream(ctx)
         require(not z.ZSTD_isError(result), 'Zstd 初始化失败')
-        with path.open('rb') as stream:
-            while data := stream.read(2*MIB):
-                src = Buffer(ct.cast(ct.c_char_p(data), ct.c_void_p), len(data), 0)
-                while src.pos < src.size:
-                    dst = Buffer(ct.addressof(out), len(out), 0)
-                    prev = src.pos
-                    result = z.ZSTD_decompressStream(ctx, ct.byref(dst), ct.byref(src))
-                    require(not z.ZSTD_isError(result) and (src.pos > prev or dst.pos), 'Zstd 根镜像损坏')
-                    if dst.pos:
-                        yield out[:dst.pos]
+        for data,name in _compressed_blocks(path):
+            src = Buffer(ct.cast(ct.c_char_p(data), ct.c_void_p), len(data), 0)
+            while src.pos < src.size:
+                dst = Buffer(ct.addressof(out), len(out), 0)
+                prev = src.pos
+                result = z.ZSTD_decompressStream(ctx, ct.byref(dst), ct.byref(src))
+                require(not z.ZSTD_isError(result) and (src.pos > prev or dst.pos), f'Zstd 根镜像损坏，请检查 {name}')
+                if dst.pos:
+                    yield out[:dst.pos]
         require(result == 0, 'Zstd 根镜像被截断')
     finally:
         z.ZSTD_freeDStream(ctx)
@@ -131,7 +171,10 @@ class Root:
         self.path, self.chunk = path, chunk_mib*MIB
         self.header = self.tail = None
         self.hashes = []
-        if path.suffix.lower() != '.zst':
+        if path.name.lower() in PART_NAMES:
+            self.path = _part_paths(path.parent)[0]
+            log('已找到 7 个 27.3 根镜像分卷，将直接读取并逐卷校验，无需合并')
+        elif path.suffix.lower() != '.zst':
             size = path.stat().st_size
             require(size in (V1_BYTES, ROOT_BYTES), '未压缩根镜像长度不符合 27.3')
             if size == V1_BYTES:
@@ -140,7 +183,7 @@ class Root:
                 self.tail = _tables(path, groups, log)
 
     def _stream(self):
-        if self.path.suffix.lower() == '.zst':
+        if self.path.suffix.lower() == '.zst' or self.path.name.lower() in PART_NAMES:
             yield from _zstd(self.path)
             return
         with self.path.open('rb') as source:

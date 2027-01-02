@@ -100,7 +100,7 @@ class Job:
     def new(cls, folder, device, hw, action, plan, options, log):
         require(action in ACTIONS and SERIAL.fullmatch(device.serial), '任务或设备标识错误')
         folder.mkdir(parents=True, exist_ok=False)
-        state = dict(version=2, serial=device.serial, ram=hw.ram_gib, cpus=list(hw.mpidrs),
+        state = dict(version=3, twrp=getattr(device,'twrp',False), serial=device.serial, ram=hw.ram_gib, cpus=list(hw.mpidrs),
                      fdt_sha256=hw.fdt_sha256,
                      total=plan.before.total, action=action, phase='staging', hashes={},
                      options=options, root_write=False, chunk_mib=64)
@@ -114,7 +114,8 @@ class Job:
     def open(cls, directory, log=print):
         folder = Path(directory)
         state = json.loads((folder/'state.json').read_bytes())
-        require((state['version']==2 or (state['version']==1 and state['phase']=='done'))
+        require(((state['version']==3 and type(state.get('twrp')) is bool)
+                 or (state['version'] in (1,2) and state['phase']=='done'))
                 and state['action'] in ACTIONS and state['phase'] in PHASES,
                 '任务不完整或版本不匹配。旧版未完成任务请用原版核对，禁止跨版本续写')
         job = cls(folder,state,None,log)
@@ -163,10 +164,12 @@ class Job:
 
     def bind(self, d):
         require(self.s['serial'] == d.serial and self.s['total'] == d.total, '设备与备份不符')
+        require(getattr(d,'twrp',False)==self.s['twrp'], '请使用创建任务时的连接方式继续，原方式为 '+
+                ('TWRP' if self.s['twrp'] else 'Android root'))
         d.verify()
         hw = d.hardware()
         require(hw.fdt_sha256 and (hw.ram_gib,list(hw.mpidrs))==(self.s['ram'],self.s['cpus']),
-                'Android 核心表或内存与原任务不一致，已停止一键刷机')
+                '本机核心表或内存与原任务不一致，已停止一键刷机')
         status = d.status()
         require(status['active'] and status['successful'] and not status['unbootable'], 'A 槽状态发生变化')
 
@@ -227,7 +230,7 @@ class Job:
                     '重建前设备、GPT 或 Android 文件系统变化')
             with d.edl_session(p,s['unit_record'],self.log) as channel:
                 edl.rebuild(channel,p,s['unit_record'],self.record,self.log)
-            d = d.wait_android(p.after,self.log,reset=True)
+            d = d.wait_return(p.after,self.log,reset=True)
         # A lost response is resolved only from the new Android mapping. Do not repeat a wipe.
         require(s['phase'] in ('android','edl-writing'), '9008 检查点不匹配')
         self.bind(d)
@@ -451,7 +454,7 @@ class Job:
                 (self.folder/enrollment.JOB_FILE).unlink(missing_ok=True)
             except OSError:
                 self.log('已完成，受 Windows 账户保护的临时文件被占用，可稍后移除 enrollment.dpapi')
-        self.log('已按计划完成并通过回读。保持 A 槽，当前停留在 Android。')
+        self.log('已按计划完成并通过回读。保持 A 槽，当前停留在 '+('TWRP' if s['twrp'] else 'Android')+'。')
         if 'account' in s:
             self.log('新装已配置 OPD。首次开机可用屏幕键盘输入系统密码，进入桌面后按提示允许辅助功能。')
 

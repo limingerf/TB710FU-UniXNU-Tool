@@ -73,10 +73,14 @@ def snapshot(d):
     return g,hw,status
 
 
+def environment(d):
+    return 'TWRP' if getattr(d,'twrp',False) else 'Android root'
+
+
 def describe(d, g, hw, status, log=print):
     log(f'TB710FU  ·  {d.serial}  ·  A 槽  ·  UFS LUN0 {g.total*BLOCK/GIB:.2f} GiB')
     log(f'{hw.ram_gib} GiB 内存，6 核 {format_mpidrs(hw.mpidrs)}')
-    log(('离线输入' if getattr(d,'offline',False) else 'Android root · /sys/firmware/fdt 已验证')+
+    log(('离线输入' if getattr(d,'offline',False) else environment(d)+' · 已解锁 · /sys/firmware/fdt 已验证')+
         '，屏蔽核 '+format_mpidrs(hw.disabled_mpidrs))
     log(f'A 槽活动 {status["active"]}，已确认 {status["successful"]}，剩余尝试 {status["retries"]}')
     for name in ('userdata','unixnu','esp'):
@@ -123,18 +127,20 @@ def describe_plan(plan, log=print):
 
 def confirm_message(job):
     s,p = job.s,job.plan
-    result = [TITLES[s['action']]+' · '+s['serial']]
+    target = 'TWRP' if s['twrp'] else 'Android'
+    result = [TITLES[s['action']]+' · '+s['serial']+' · '+target]
     if p.changed and s['phase'] in ('ready','gpt','edl'):
         result.append(f'Android 数据区 {p.before.user.size/GIB:.2f} → {p.after.user.size/GIB:.2f} GiB')
         result.append(f'macOS {p.after.mac.size/GIB:.2f} GiB，ESP {p.after.esp.size/MIB:.0f} MiB')
         result.append('修改 LUN0 主备 GPT')
         if not p.formats_android:
-            result.append('必要时重启到 Android 加载新分区表' if s['options']['reboot'] and not s.get('remap_started')
-                          else '分区映射未刷新时，需手动重启到 Android 并继续任务')
+            result.append(f'必要时重启到 {target} 加载新分区表' if s['options']['reboot'] and not s.get('remap_started')
+                          else f'分区映射未刷新时，需手动重启到 {target} 并继续任务')
     if p.formats_android:
         if s['phase'] in ('ready','edl'):
             result.extend(['进入 9008，清空所有 Android 用户数据，自动重启',
                            '清空 userdata 前 64 MiB 与 metadata，再更新 GPT',
+                           '让 Android 先完成重建，再手动进入同机 TWRP，解密并挂载 /data' if s['twrp'] else
                            '重建后需重新开启 USB 调试，并向 ADB Shell 授予 root 权限'])
         else:
             result.append('只核对重建后的 Android，不会再次清空')
@@ -155,6 +161,8 @@ def confirm_message(job):
                 result.append('更新文件  '+'、'.join(Path(x).name for x in s['esp']['changed']))
     if 'boot-new.img' in s['hashes']:
         result.append('最后写入已验签的 boot_a')
+        if s['twrp']:
+            result.append('安装单槽 UEFI 后，不能再依赖 recovery_a 独立启动 TWRP。后续维护请使用 Android root')
     if s['phase'] in jobs.PHASES[:-1]:
         result.append('从检查点继续，不重复已确认的格式化')
     return '\n'.join(result)
@@ -193,7 +201,7 @@ def _fresh_boot(d, job, fw, boot, opt):
         job.put(name+'.img',parts[name])
     with tempfile.TemporaryDirectory(dir=job.folder) as temp:
         android, signed = bootchain.prepare_boot(parts,fw,Path(temp),key=opt.avb_key,signed=opt.signed_boot)
-    require(signed is not None and d.tmp_free()>=112, '需要已签名的 boot_a 和至少 112 MiB Android 内存盘空间')
+    require(signed is not None and d.tmp_free()>=112, '需要已签名的 boot_a 和至少 112 MiB 设备内存盘空间')
     d.part('boot_a',idle=True)
     job.put('boot-new.img',signed)
     job.log(f'Android 原厂内核 {sha(android)[:16]}，新 boot_a 签名与现有链一致')
@@ -316,7 +324,8 @@ def prepare_job(device, opt, folder, password, log=print, *, expected=None,pin=N
         job.s['old_uuid'] = f2fs_uuid(d,g)
         require(job.s['old_uuid'], '无法复核原 Android F2FS 双超级块和 UUID，禁止进入 9008')
         job.s['unit_record'] = d.factory_id(g)
-        log('Android 重建将进入 9008。请预装 QDLoader 驱动，并确保清空后能重新取得 ADB Shell root')
+        log('Android 重建将进入 9008。请预装 QDLoader 驱动。'+
+            ('重建完成后需再次进入 TWRP 并挂载 /data' if job.s['twrp'] else '重建完成后需重新取得 ADB Shell root'))
     if g.mac and opt.action in ('install','partition'):
         job.put('unixnu-first.bin',d.read(0,1,d.part('unixnu',g.mac)))
     original = None
@@ -442,6 +451,7 @@ def _run_action(device, opt, *, password=None, pin=None, confirm=None, log=print
         boot = device.read_part('boot_a')
         result = inspect_boot(boot)
         result.update(ram_gib=hw.ram_gib,mpidrs=list(hw.mpidrs),disabled_mpidrs=list(hw.disabled_mpidrs),
+                      transport='offline' if getattr(device,'offline',False) else environment(device),
                       cpu_source='offline' if getattr(device,'offline',False) else '/sys/firmware/fdt')
         log('boot_a 来源 '+result['version'])
         if result['firmware']:

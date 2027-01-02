@@ -1,4 +1,4 @@
-"""ADB transport scoped to one verified A-slot TB710FU running rooted Android."""
+"""ADB transport scoped to one verified A-slot TB710FU in Android or an explicitly selected TWRP session."""
 from contextlib import contextmanager
 from pathlib import Path
 import hashlib
@@ -13,7 +13,7 @@ import zlib
 
 from bootchain import SIZES
 from gpt import GPT, HEADER, ROW
-from hardware_profile import detect_hardware_from_blobs
+from hardware_profile import detect_hardware_from_blobs, format_mpidrs
 from layout import BLOCK, MIB, require
 from rootfs import sha
 
@@ -21,7 +21,34 @@ BASE = Path(__file__).resolve().parent
 DISK = '/dev/block/sda'
 REMOTE = re.compile(r'/dev/ux\.[A-Za-z0-9]{8}')
 SERIAL = re.compile(r'[A-Za-z0-9_-]{1,64}')
-PARTS = {**SIZES, 'vendor_boot_b':96*MIB}
+PARTS = {**SIZES, 'vendor_boot_b':96*MIB, 'recovery_a':100*MIB}
+
+# These vendor_boot images all contain the same first_stage_ramdisk/fstab.qcom
+# (SHA256 d72594250a6080f4ba6bdb5c61835086c24168081654c16aa276fa3d5f0f64ee).
+# The recovery ramdisk's own fstab is not evidence of Android's format policy.
+FORMATTABLE_VENDOR = {
+    'bd07a2089bf740a73bbdb2502f1146d387a1d141637aae40781def336b7e67e3',  # 445
+    '5829fe44764e36548efe23845dd9e63858582dc3b1c89bac49281c204ab7e3da',  # 447
+    'bcb84a383a7f175a027845b9a2d2acf15897d80b7448c229ec19a684a122db6c',  # 454
+    '403a33f7accea6ce823b6473d1cc44cab68299b008e04d88443c49299c9b9635',  # 470
+    '54ccf3cabc68b491b4116ad4af67e2f78402c9d9bc68ee9623bfc5f8961bfb7b',  # 495
+}
+LOCK_QUERY = ('echo BEGIN; getprop ro.boot.flash.locked; getprop ro.boot.vbmeta.device_state; '
+              'getprop ro.boot.verifiedbootstate; echo END')
+
+
+class LockedDevice(ValueError):
+    pass
+
+
+def check_unlocked(answer):
+    rows = answer.splitlines()
+    if len(rows)!=5 or rows[0]!='BEGIN' or rows[-1]!='END':
+        raise LockedDevice('无法确认 Bootloader 解锁状态，已停止')
+    locked,state,verified = rows[1:4]
+    if (locked not in ('','0') or state not in ('','unlocked') or verified not in ('','orange')
+            or not (locked=='0' or state=='unlocked')):
+        raise LockedDevice('工具箱仅支持 Bootloader 已解锁的 TB710FU。锁定、状态未知或相互矛盾时禁止操作')
 
 
 def run(*argv, timeout=90, binary=False):
@@ -64,55 +91,67 @@ def slot_status(raw, number):
                 unbootable=bool(flags & 1<<55), retries=(flags >> 51) & 7)
 
 
-class Device:
-    """Only a booted Android system with an explicitly authorized ADB Shell may start a job."""
+class HardwareSession:
+    """ADB and live FDT only. No partition access required for CPU diagnostics."""
 
-    def __init__(self, expected_serial=None):
+    twrp = False
+
+    def __init__(self, expected_serial=None, *, twrp=False):
+        self.twrp = twrp
         tool = adb_exe()
         rows = [s.split() for s in run(tool, 'devices').splitlines() if s.strip() and not s.startswith('List of')]
-        require(len(rows) == 1 and len(rows[0]) == 2 and rows[0][1] == 'device',
-                '请只连接一台已进入 Android A 槽的 TB710FU，开启 USB 调试并允许这台电脑')
+        states = ('recovery','device') if twrp else ('device',)
+        require(len(rows) == 1 and len(rows[0]) == 2 and rows[0][1] in states,
+                '请只连接一台处于 TWRP 主界面的 TB710FU，退出 Sideload 和 Fastbootd' if twrp else
+                '请只连接一台已进入 Android A 槽的 TB710FU，开启 USB 调试并允许这台电脑。无 root 可选择 TWRP')
         self.serial = rows[0][0]
         require(SERIAL.fullmatch(self.serial) and (not expected_serial or self.serial == expected_serial),
                 '设备序列号无效或与任务不符')
         self.adb = (tool, '-s', self.serial)
         self.verify()
         self._initial = self.hardware()
-        self.lun('sda', 0)
-        size = int(self.sh('blockdev --getsize64 '+DISK))
-        require(size % BLOCK == 0 and 68 < size//BLOCK <= 0xffffffff, 'LUN0 容量异常')
-        self.total = size//BLOCK
 
     def _plain(self, cmd):
         return run(*self.adb, 'shell', '-T', cmd, timeout=20)
 
     def _root(self, cmd):
+        if self.twrp:
+            return (*self.adb, 'shell', '-T', cmd)
         # adb passes one command string to the remote shell. su must receive one argument after -c.
         return (*self.adb, 'shell', '-T', 'su -c '+shlex.quote(cmd))
 
     def sh(self, cmd, timeout=60):
         return run(*self._root(cmd), timeout=timeout)
 
+    def unlocked(self):
+        check_unlocked(self._plain(LOCK_QUERY))
+
     def verify(self):
         model = ' '.join(self._plain('getprop '+k) for k in ('ro.product.model','ro.product.device'))
         require(re.search(r'(?<![A-Z0-9])TB710FU(?![A-Z0-9])',model.upper()), '设备型号不匹配 '+model)
-        require(self._plain('getprop sys.boot_completed') == '1'
-                and self._plain('getprop ro.bootmode') not in ('recovery','fastboot','sideload'),
-                '请等待 A 槽 Android 正常开机，恢复模式无法执行一键刷机')
-        try:
-            require(self.sh('id -u') == '0', 'su 未返回 UID 0')
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            raise ValueError('无法取得 root。请先在 Android 的 root 管理器中为 ADB Shell'
-                             '（Shell / UID 2000）授予 root 权限，再重新检测') from exc
+        self.unlocked()
+        if self.twrp:
+            version = self._plain('getprop ro.twrp.version')
+            require(self._plain('getprop ro.twrp.boot')=='1'
+                    and re.fullmatch(r'\d+\.\d+[\w .+-]{0,80}',version)
+                    and self._plain('getprop ro.twrp.fastbootd') in ('','0','false')
+                    and self._plain('getprop ro.bootmode') not in ('fastboot','sideload')
+                    and self._plain('test -x /system/bin/twrp && echo OK')=='OK',
+                    '请进入 TB710FU 的 TWRP 主界面，退出 Fastbootd 和 Sideload')
+            require(self._plain('id -u')=='0','TWRP 的 ADB Shell 不是 UID 0，已停止')
+        else:
+            require(self._plain('getprop sys.boot_completed') == '1'
+                    and self._plain('getprop ro.bootmode') not in ('recovery','fastboot','sideload'),
+                    '请等待 A 槽 Android 正常开机，已进 TWRP 请选择 TWRP 检测')
+            try:
+                require(self.sh('id -u') == '0', 'su 未返回 UID 0')
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise ValueError('无法取得 root。请在 Android 的 root 管理器中为 ADB Shell（UID 2000）授权。'
+                                 '无 root 可选「无 root 安装 TWRP」，已装可直接选 TWRP 检测') from exc
         slot = self.sh('bootctl get-current-slot 2>/dev/null || true')
         suffix = self._plain('getprop ro.boot.slot_suffix')
         require((slot == '0' or suffix == '_a') and slot in ('0','') and suffix in ('','_a'),
                 '当前启动槽不明确或不是 A 槽')
-
-    def lun(self, name, index):
-        require(self.sh(f'cat /sys/block/{name}/queue/logical_block_size') == '4096' and
-                self.sh(f'readlink -f /sys/block/{name}/device').endswith(':'+str(index)),
-                f'内置 UFS {name} 未通过 LUN{index} 与 4 KiB 扇区检查')
 
     def hardware(self):
         try:
@@ -121,12 +160,41 @@ class Device:
             hw = detect_hardware_from_blobs(fdt, self.sh('cat /proc/meminfo'))
         except (ValueError, OSError, struct.error, subprocess.SubprocessError) as exc:
             detail = str(exc) if isinstance(exc, (ValueError, struct.error)) else '设备通信失败'
-            raise ValueError('未能读取有效的本机核心表，已停止一键刷机。请确认 Android 已 root，'
-                             'ADB Shell 已获 root 且能读取 /sys/firmware/fdt。'+detail) from exc
+            hint = '请确认 TWRP 的 ADB Shell 为 UID 0' if self.twrp else '请确认 Android 已为 ADB Shell 授予 root'
+            raise ValueError('未能读取有效的本机核心表，已停止一键刷机。'+hint+' 且能读取 /sys/firmware/fdt。'+detail) from exc
         first = getattr(self, '_initial', hw)
         require((hw.mpidrs,hw.ram_gib,hw.fdt_sha256)==(first.mpidrs,first.ram_gib,first.fdt_sha256),
-                '本次连接的 Android 核心表、内存或启动环境发生变化，已停止一键刷机，请重新检测')
+                '本次连接的核心表、内存或启动环境发生变化，已停止一键刷机，请重新检测')
         return hw
+
+
+def read_fdt(serial=None, *, twrp=False, log=print):
+    """Report public CPU topology without exporting the device tree or opening a disk."""
+    d = HardwareSession(serial,twrp=twrp)
+    hw = d._initial
+    mode = 'TWRP' if d.twrp else 'Android root'
+    log(f'{mode} · A 槽 · 已解锁 · {hw.ram_gib} GiB')
+    log('启用 6 核  '+format_mpidrs(hw.mpidrs))
+    log('屏蔽 2 核  '+format_mpidrs(hw.disabled_mpidrs))
+    return dict(transport=mode,cpu_source='/sys/firmware/fdt',ram_gib=hw.ram_gib,
+                mpidrs=list(hw.mpidrs),disabled_mpidrs=list(hw.disabled_mpidrs),
+                fdt_sha256=hw.fdt_sha256)
+
+
+class Device(HardwareSession):
+    """A storage session can only be opened after the live hardware checks."""
+
+    def __init__(self, expected_serial=None, *, twrp=False):
+        super().__init__(expected_serial,twrp=twrp)
+        self.lun('sda', 0)
+        size = int(self.sh('blockdev --getsize64 '+DISK))
+        require(size % BLOCK == 0 and 68 < size//BLOCK <= 0xffffffff, 'LUN0 容量异常')
+        self.total = size//BLOCK
+
+    def lun(self, name, index):
+        require(self.sh(f'cat /sys/block/{name}/queue/logical_block_size') == '4096' and
+                self.sh(f'readlink -f /sys/block/{name}/device').endswith(':'+str(index)),
+                f'内置 UFS {name} 未通过 LUN{index} 与 4 KiB 扇区检查')
 
     def status(self):
         real = self.sh('readlink -f /dev/block/by-name/boot_a')
@@ -214,9 +282,14 @@ class Device:
 
     def check_rebuild(self,g):
         self.userdata_node(g)
-        fstab = self.sh('for f in /odm/etc/fstab.qcom /vendor/etc/fstab.qcom /first_stage_ramdisk/fstab.qcom '
-                        '/fstab.qcom; do if [ -r "$f" ]; then cat "$f"; break; fi; done')
-        reset_policy(fstab)
+        if self.twrp:
+            vendor = self.part('vendor_boot_a')
+            require(self.hash_blocks(vendor,0,SIZES['vendor_boot_a']//BLOCK) in FORMATTABLE_VENDOR,
+                    'TWRP 下未能验证当前 Android vendor_boot_a 的 F2FS 自动重建配置，禁止进入 9008')
+        else:
+            fstab = self.sh('for f in /odm/etc/fstab.qcom /vendor/etc/fstab.qcom /first_stage_ramdisk/fstab.qcom '
+                            '/fstab.qcom; do if [ -r "$f" ]; then cat "$f"; break; fi; done')
+            reset_policy(fstab)
         phase = self.sh('getprop ro.boot.snapshot_merge_status')
         require(phase.lower() in ('','none','unknown','-1'), '系统正在更新，请先完成 Android OTA 再重建')
 
@@ -225,7 +298,8 @@ class Device:
         real = self.part('userdata',g.user)
         rows = [s.split() for s in self.sh('cat /proc/1/mountinfo').splitlines()
                 if len(s.split()) >= 9 and s.split()[4] == '/data']
-        require(len(rows)==1 and '-' in rows[0], '无法唯一识别当前 Android 的 /data')
+        require(len(rows)==1 and '-' in rows[0], '重建前请在 TWRP 中解密并挂载 /data' if self.twrp else
+                '无法唯一识别当前 Android 的 /data')
         row = rows[0]
         fs = row[row.index('-')+1:]
         require(len(fs)>=2 and fs[0]=='f2fs' and row[3]=='/' and 'rw' in row[5].split(','),
@@ -264,37 +338,52 @@ class Device:
             edl.check_inputs(before,after)
             self.check_rebuild(before)
         require(self.sh("set -o pipefail; printf tb710fu | sha256sum").split()[:1] == [sha(b'tb710fu')],
-                'Android root shell 需要支持 sha256sum 和 pipefail')
-        require(' /dev tmpfs ' in self.sh('cat /proc/mounts'), '需要 Android 的 /dev 内存盘')
-        require(self.tmp_free() >= 32, 'Android 内存盘剩余不足 32 MiB')
+                'ADB root shell 需要支持 sha256sum 和 pipefail')
+        require(' /dev tmpfs ' in self.sh('cat /proc/mounts'), '需要设备的 /dev 内存盘')
+        require(self.tmp_free() >= 32, '设备内存盘剩余不足 32 MiB')
 
     def tmp_free(self):
         for row in reversed(self.sh('df -k /dev').splitlines()):
             parts = row.split()
             if len(parts) >= 4 and parts[3].isdigit() and parts[-1]=='/dev':
                 return int(parts[3])//1024
-        raise ValueError('不能确定 Android 内存盘大小')
+        raise ValueError('不能确定设备内存盘大小')
 
-    def wait_android(self, expected, log, *, reset=False):
-        log('等待同一台平板进入 Android A 槽。'+
-            ('请完成 Android 初始设置，重新打开 USB 调试并授予 ADB Shell root。' if reset else
-             '若出现系统菜单请选择 Android。'))
+    def wait_return(self, expected, log, *, reset=False):
+        if self.twrp:
+            log('先让 Android 正常启动并完成数据重建，再手动回到同机 A 槽 TWRP，解密并挂载 /data。'
+                if reset else '等待同一台平板回到 A 槽 TWRP。')
+        else:
+            log('等待同一台平板进入 Android A 槽。'+
+                ('请完成 Android 初始设置，重新打开 USB 调试并授予 ADB Shell root。' if reset else
+                 '若出现系统菜单请选择 Android。'))
         deadline = time.monotonic() + (300 if reset else 150)
         last = ''
         while time.monotonic() < deadline:
             time.sleep(4)
             try:
-                d = Device(self.serial)
+                d = Device(self.serial,twrp=self.twrp)
+            except LockedDevice:
+                raise
             except (ValueError,subprocess.SubprocessError) as exc:
                 last = str(exc)
-                if '核心表' in last or 'root' in last:
-                    raise ValueError(last+'。请完成授权后选择「继续中断任务」') from exc
+                if '核心表' in last or 'root' in last or '序列号' in last or '型号' in last or '不是 A 槽' in last:
+                    raise ValueError(last+'。请核对同机连接后选择「继续中断任务」') from exc
                 continue
             require(d.snapshot().writes()==expected.writes(), '重启后 GPT 与原方案不符')
             for name in ('userdata','esp','unixnu'):
                 d.part(name,expected.parts[name])
+            if self.twrp and reset:
+                mounted = any(len(row.split())>=5 and row.split()[4]=='/data'
+                              for row in d.sh('cat /proc/1/mountinfo').splitlines())
+                if not mounted:
+                    if last!='等待挂载':
+                        log('已回到 TWRP。请解密并挂载 /data，以便核对重建后的文件系统')
+                    last = '等待挂载'
+                    continue
             return d
-        raise ValueError('请在同一台设备完成 Android、USB 调试和 Shell root 授权后选择「继续中断任务」。'+last)
+        hint = '请在同机 TWRP 中确认 /data 已挂载后' if self.twrp else '请在同机完成 Android、USB 调试和 Shell root 授权后'
+        raise ValueError(hint+'选择「继续中断任务」。'+last)
 
     def remap(self, expected, allow_reboot, log):
         require(self.snapshot().writes() == expected.writes(), '重载前 GPT 有变化')
@@ -304,11 +393,13 @@ class Device:
             return self
         except (ValueError, subprocess.SubprocessError):
             pass
-        require(allow_reboot, '请正常重启到同一台平板的 A 槽 Android，再选择「继续中断任务」')
-        log('不对运行中 Android 强制重读分区表。正在正常重启到 Android 加载新映射')
+        target = 'TWRP' if self.twrp else 'Android'
+        require(allow_reboot, f'请正常重启到同一台平板的 A 槽 {target}，再选择「继续中断任务」')
+        log(f'正在正常重启到 {target} 加载新分区映射')
+        self.verify()
         self.hardware()
-        run(*self.adb,'reboot')
-        return self.wait_android(expected,log)
+        run(*self.adb,'reboot',*(('recovery',) if self.twrp else ()))
+        return self.wait_return(expected,log)
 
     @contextmanager
     def writer(self, directory, g, *, gpt_only=False, boot=False):
@@ -318,7 +409,7 @@ class Device:
         if gpt_only:
             require(not boot and g.total==self.total, 'GPT 写入目标不匹配')
         remote = self.sh('umask 077; mktemp -d /dev/ux.XXXXXXXX')
-        require(REMOTE.fullmatch(remote), 'Android 临时目录异常')
+        require(REMOTE.fullmatch(remote), '设备临时目录异常')
         stage = remote+'/block'
         ranges = dict(g.writes()) if gpt_only else {}
 
@@ -352,6 +443,7 @@ class Device:
             require(checks[:2]==[live.fdt_sha256,'/sys/firmware/fdt'],
                     '实时核心表变化，已停止一键刷机')
             require(checks[2:]==[expected,stage], 'ADB 传输校验失败')
+            self.unlocked()
             self.sh(f'dd if={stage} of={dest} bs=4096 seek={pos} conv=notrunc,fsync',timeout=600)
             valid = self.read(pos,count,dest) == data if count <= 1024 else self.hash_blocks(dest,pos,count)==expected
             require(valid, f'写后回读不匹配 {name} 4 KiB 块 {pos}')

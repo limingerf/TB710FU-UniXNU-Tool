@@ -187,9 +187,10 @@ def session(device, plan, unit, log):
             if name!=DRIVER:
                 shutil.copyfile(DIRECTORY/name,folder/name)
                 require(digest(folder/name)==FILES[name],'9008 工具暂存校验失败')
+        device.verify()
         device.hardware()
         require(device.snapshot().writes()==plan.before.writes(),'进入 9008 前 GPT 变化')
-        log('已在 Android 验证核心表。正在进入 9008，若未自动进入请按设备说明手动进入。')
+        log('已验证解锁状态和本机核心表。正在进入 9008，若未自动进入请按设备说明手动进入。')
         run(*device.adb,'reboot','edl',timeout=30)
         deadline = time.monotonic()+100
         link = None
@@ -211,12 +212,12 @@ def rebuild(channel,plan,expected,record,log):
     require(persist.first<=expected['lba']<=persist.last, '设备标识超出 persist')
     def identify():
         require(sha(channel.read(expected['lba'],1))==expected['sha256'],
-                '9008 设备与 Android 检测的设备不一致，拒绝写入')
+                '9008 设备与 ADB 检测的设备不一致，拒绝写入')
     def snapshot():
         return GPT(old.total,channel.read(0,6),channel.read(old.total-5,5))
     identify()
     require(snapshot().raw==(old.raw[0][:6*BLOCK],old.raw[1][-5*BLOCK:]),
-            '9008 的主备 GPT 与 Android 缓存不一致，拒绝写入')
+            '9008 的主备 GPT 与 ADB 缓存不一致，拒绝写入')
     log('9008 同机标识和主备 GPT 已核对。仅清空 userdata 起始 64 MiB 和 metadata，随后更新 GPT')
     zeros = bytes(RESET_SIZE)
     record('edl-writing')

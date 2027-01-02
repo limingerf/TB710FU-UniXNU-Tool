@@ -17,18 +17,19 @@ import firmware
 import companion
 import release
 import tablet
-from rootfs import Root
+import twrp
+from rootfs import Root, ZST_NAME
 from layout import MIB, ROOT_BYTES, ROOT_SHA, digest, require
 from personalize import PIN, template
 
 BASE = Path(__file__).resolve().parent
-LABEL = 'TB710FU-ESP-Toolbox-1.2-Windows-x64'
-ROOT_FILE = 'root_image/unixnu_minimal.apfs.zst'
+LABEL = 'TB710FU-ESP-Toolbox-1.3-Windows-x64'
+ROOT_FILE = 'root_image/'+ZST_NAME
 CMD = '启动TB710FU工具箱.cmd'
 FILES = (
     'bootchain.py','companion.py','release.py','desktop.py','espfs.py','firmware.py','gpt.py','hardware_profile.py',
-    'edl.py','fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','transport.py','workflow.py',
-    'enrollment.py','tablet.py','macOS/LICENSE.OPPO','macOS/BUILD.md','template.json','README.md','VALIDATION.md',CMD,
+    'edl.py','fastboot_esp.py','jobs.py','layout.py','offline.py','personalize.py','rootfs.py','tb710fu_tool.py','精简包使用说明.txt','工具箱简易教程.html','transport.py','workflow.py',
+    'enrollment.py','tablet.py','macOS/LICENSE.OPPO','macOS/BUILD.md','template.json','README.md','VALIDATION.md','TWRP.md','twrp.py',CMD,
     'uefi/__init__.py','uefi/boot_profile.py','uefi/check_profile.py','uefi/ram_profile.py',
     'uefi/prepare_esp.py','uefi/tb710fu_memory.py','uefi/MemoryMapLib.c','uefi/Mid12.inc','uefi/NOTICE.md',
     'bin/windows/adb.exe','bin/windows/fastboot.exe','bin/windows/AdbWinApi.dll','bin/windows/AdbWinUsbApi.dll',
@@ -37,30 +38,35 @@ FILES = (
     'tools/openssl/openssl.exe','tools/openssl/libcrypto-3-x64.dll','tools/openssl/libssl-3-x64.dll',
     'tools/openssl/libwinpthread-1.dll',
 )
-START = """TB710FU 双系统工具箱 1.2 · USB7   ·   Windows x64
+START = """TB710FU 双系统工具箱 1.3 · USB8   ·   Windows x64
 
-完整解压后双击「启动TB710FU工具箱.cmd」。只看容量可选择「读取 GPT 备份」。
-先正常进入 A 槽 Android，开启 USB 调试并在平板上允许这台电脑。Android 必须已 root。
-在 root 管理器中给 ADB Shell（Shell / UID 2000）授予 root 权限，点击「检测 Android 设备」。
-无法读取 /sys/firmware/fdt 或未检测到 6 个有效核心时，工具会停止一键刷机。无需第三方恢复环境。
-日常更新直接在 Android 下操作。Fastboot 写入也从 Android 开始，单独进入 Fastboot 只可预检。
+完整解压后双击「启动TB710FU工具箱.cmd」。第一次使用请先打开「工具箱简易教程.html」。
+{root}
+仅支持已经解锁 Bootloader 的 TB710FU A 槽。锁定或状态不明时停止。工具箱不会自动解锁。
+有 root 时请在 Android 中开启 USB 调试，允许电脑并向 ADB Shell 授予 root，选「Android root」检测设备。
+无 root 且尚未安装单槽 ESP 时，可以选「无 root 安装 TWRP」。已在 TWRP 主界面可直接选「TWRP」检测。
+准备 TWRP 是独立操作，需要确认覆盖 recovery_a。无法自动备份时请先自备同版原件，详见 TWRP.md。
+安装单槽 UEFI 后 recovery_a 不能独立启动，日常维护请使用 Android root。
+两种方式都须从 /sys/firmware/fdt 读到有效的 6 核表。读取失败将停止一键安装、迁移与更新。
 新装会初始化 macOS。仅「清空并重建 Android」使用 9008，会清空照片、应用和内部存储。
-选择重建前备份数据并安装 Qualcomm 9008 驱动，离线驱动包在 firmware/edl。重建后须重新授权。
+选择重建前备份数据并安装 Qualcomm 9008 驱动，离线驱动包在 firmware/edl。重建后使用原连接方式继续。
 重建时没有确认 9008 写入结果，请保持当前模式并保留 backups，不要重复清空。
 首次安装将自动匹配本机 AVB 委派与预签名记录。原厂公钥需另备匹配签名，包内没有私钥。
 已有单槽 ESP 如要保留自定义菜单，请选择「更新 macOS 内核」。先做只读预检。
 新装时可自定用户名、密码和数字 PIN。默认启用 OPD，首次进入桌面按提示允许辅助功能。
-USB7 已含实时电量与充电页返回。安卓双启动未充分实测，请自行测试。
-{root}使用方法和中断恢复步骤见 README.md。
+USB8 修复版已更新 Android 交接前的 USB 停机检查。已有单槽 ESP 请选择「更新 ESP 引导」安装此修复。
+安卓双启动未充分实测，请自行测试。
+详细步骤和中断恢复方法见 README.md。
 """
-HINT = """将原版 27.3 的 unixnu_minimal.apfs.zst、userdata-root.img 等文件放在这里。
-也可以在安装页直接选文件。多份镜像需要手动指定。
-工具会在写入前验证完整内容。只更新 ESP 或保留原 Data 迁移时无须放置。
+HINT = """要新装 macOS，把 unixnu_minimal.apfs.zst.001 至 .007 共 7 个文件直接放在这里。
+不用解压或合并分卷，不要在这里再建一层 root_image。也可只放完整的 unixnu_minimal.apfs.zst。
+回到上一级双击「启动TB710FU工具箱.cmd」，安装页的「根镜像」留空，点「只读预检」。
+只更新菜单、内核或保留原 Data 迁移时无须放置。
 """
 
 
 def record(z, name, data, compression=zipfile.ZIP_DEFLATED):
-    entry = zipfile.ZipInfo(name,date_time=(2027,1,1,0,0,0))
+    entry = zipfile.ZipInfo(name,date_time=(2027,1,2,0,0,0))
     entry.create_system = 0
     entry.external_attr = 32
     z.writestr(entry,data,compress_type=compression,compresslevel=6 if compression else None)
@@ -106,9 +112,10 @@ def runtime():
 
 def entries(with_charging=True, *, offline=False):
     result = {name:BASE/name for name in FILES}
+    result[twrp.ARCHIVE.relative_to(BASE).as_posix()] = twrp.ARCHIVE
     for name in edl.verify_files():
         result['firmware/edl/'+name] = edl.DIRECTORY/name
-    message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '另将根镜像放入 root_image。'
+    message = '离线版已经包含校验过的 27.3 根镜像，不需要手动选择。' if offline else '新装请把 7 个根镜像分卷直接放进 root_image，无需合并。详见「精简包使用说明.txt」。'
     result['先读我.txt'] = START.format(root=message).encode('utf-8-sig')
     if not offline:
         result['root_image/放置根镜像.txt'] = HINT.encode('utf-8-sig')
@@ -151,7 +158,8 @@ def check_payload(name, data):
 
 
 def smoke(bundle, keep=None):
-    with zipfile.ZipFile(bundle) as z, tempfile.TemporaryDirectory(dir=bundle.parent,prefix='中文 空格 ') as td:
+    extraction = keep.parent if keep else bundle.parent
+    with zipfile.ZipFile(bundle) as z, tempfile.TemporaryDirectory(dir=extraction,prefix='中文 空格 ') as td:
         require(z.testzip() is None and len(set(n.lower() for n in z.namelist()))==len(z.namelist()),
                 '压缩包回读或路径唯一性检查失败')
         z.extractall(td)
@@ -205,7 +213,7 @@ def add_root(z, manifest):
     require(source.is_file() and not source.is_symlink(),'请先生成 root_image/unixnu_minimal.apfs.zst')
     Root(source,64).verify()
     before = source.stat()
-    entry = zipfile.ZipInfo(LABEL+'/'+ROOT_FILE,date_time=(2027,1,1,0,0,0))
+    entry = zipfile.ZipInfo(LABEL+'/'+ROOT_FILE,date_time=(2027,1,2,0,0,0))
     entry.compress_type = zipfile.ZIP_STORED
     entry.create_system, entry.external_attr = 0, 32
     checksum, size = sha256(), 0
@@ -221,18 +229,23 @@ def add_root(z, manifest):
     manifest['root'] = dict(packed=size,bytes=ROOT_BYTES,sha256=ROOT_SHA)
 
 
-def build(with_charging=True, *, offline=False, unpack=False):
+def build(with_charging=True, *, offline=False, unpack=False, unpack_to=None):
     folder = BASE/'dist'
     folder.mkdir(exist_ok=True)
     title = LABEL+('-Offline' if offline else '')+('' if with_charging else '-NoADSP')
     out = folder/(title+'.zip')
+    require(not (unpack and unpack_to is not None),'只能选择一个解压位置')
     keep = folder/title if unpack else None
+    if unpack_to is not None:
+        parent = Path(unpack_to).resolve()
+        parent.mkdir(parents=True,exist_ok=True)
+        keep = parent/title
     require(not keep or not keep.exists(), '解压目录已存在，请另存后再构建')
     objects = entries(with_charging,offline=offline)
     assets = release.inspect_assets()
     if not with_charging:
         assets.pop('charging',None)
-    manifest = dict(tool='1.2',tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
+    manifest = dict(tool='1.3',tool_commit=source_commit(),uefi=firmware.MAINLINE,menu_commit=firmware.MENU_COMMIT,
                     assets=assets,python=sys.version.split()[0],
                     adsp_470=with_charging,included_root=offline,files={})
     with tempfile.TemporaryDirectory(dir=folder) as td:
@@ -246,7 +259,8 @@ def build(with_charging=True, *, offline=False, unpack=False):
                     data = src
                 check_payload(name,data)
                 manifest['files'][name] = sha256(data).hexdigest()
-                record(z, LABEL+'/'+name, data)
+                record(z, LABEL+'/'+name, data,zipfile.ZIP_STORED if name==twrp.ARCHIVE.relative_to(BASE).as_posix()
+                       else zipfile.ZIP_DEFLATED)
             if offline:
                 add_root(z,manifest)
             record(z,LABEL+'/manifest.json',(json.dumps(manifest,indent=2,ensure_ascii=False)+'\n').encode())
@@ -261,6 +275,8 @@ if __name__=='__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--without-charging',action='store_true',help='不附带已核验的联想 470 充电固件')
     cli.add_argument('--offline',action='store_true',help='加入经完整校验的 27.3 根镜像')
-    cli.add_argument('--unpack',action='store_true',help='保留通过测试的解压目录')
+    output = cli.add_mutually_exclusive_group()
+    output.add_argument('--unpack',action='store_true',help='在 dist 保留通过测试的解压目录')
+    output.add_argument('--unpack-to',type=Path,metavar='DIR',help='在指定目录下保留解压版，支持其他磁盘')
     args = cli.parse_args()
-    build(not args.without_charging,offline=args.offline,unpack=args.unpack)
+    build(not args.without_charging,offline=args.offline,unpack=args.unpack,unpack_to=args.unpack_to)

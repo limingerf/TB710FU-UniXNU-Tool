@@ -37,7 +37,7 @@ def validate(values):
     size = values[SIZES[-1]]
     require(all(0<values[k]<=1024*GIB and values[k]%BLOCK==0 for k in SIZES)
             and ESP_MIN*MIB<=size<=ESP_MAX*MIB and values['max-download-size']>=size,
-            '分区大小异常或大于本机 Fastboot 单次下载上限，请在已授权 root 的 Android 中更新')
+            '分区大小异常或大于本机 Fastboot 单次下载上限，请在 ADB 模式下更新')
     return values
 
 
@@ -89,7 +89,7 @@ class Fastboot:
         return True
 
     def flash(self,image,expected,*,binding=None):
-        require(binding and binding[0]==self.serial, '没有同机 Android 实时核心表，禁止 Fastboot 写入')
+        require(binding and binding[0]==self.serial, '没有同机 ADB 实时核心表，禁止 Fastboot 写入')
         check_cores(image,binding[1])
         require(identify()==self.serial and digest(image)==expected,'写入前设备或 ESP 文件变化')
         rc,out = self._send('flash','esp',image)
@@ -101,18 +101,18 @@ class Fastboot:
 
 def check_cores(path,hw):
     require(re.fullmatch(r'[a-f0-9]{64}',hw.fdt_sha256) and validate_mpidrs(hw.mpidrs)==hw.mpidrs,
-            '缺少有效 Android 核心表，已停止写入')
+            '缺少有效 ADB 实时核心表，已停止写入')
     with espfs.volume(path) as v:
         adt = inspect_adt(v.read(ADT))
         require((adt['ram_gib'],adt['mpidrs'])==(hw.ram_gib,hw.mpidrs),
-                'ESP 设备树与 Android 核心表或内存规格不符')
+                'ESP 设备树与 ADB 实时核心表或内存规格不符')
 
 
-def maintain(serial=None, *, apply=False, source=None, backup=None, confirm=None, log=print, **kwargs):
-    """Apply starts on Android. An ESP copy, a receipt or manual MPIDRs cannot grant write access."""
+def maintain(serial=None, *, apply=False, twrp=False, source=None, backup=None, confirm=None, log=print, **kwargs):
+    """Apply starts on a verified, explicitly selected ADB transport. An ESP copy, a receipt or manual MPIDRs cannot grant write access."""
     if not apply:
         return update(Fastboot(serial),source=source,backup=backup,log=log,**kwargs)
-    android = Device(serial)
+    android = Device(serial,twrp=twrp)
     serial = android.serial
     require(not jobs.pending(serial), '请先完成本机中断任务')
     with tempfile.TemporaryDirectory(dir=BASE,prefix='esp-check-') as tmp:
@@ -124,7 +124,7 @@ def maintain(serial=None, *, apply=False, source=None, backup=None, confirm=None
             bootchain.resident(android.read_part('boot_a'),hw.ram_gib)
             require(shutil.disk_usage(tmp).free>=4*g.esp.size+64*MIB,'电脑空间不足，无法暂存 ESP')
             path = Path(tmp)/'android.img'
-            log('已读取 Android 核心表 '+format_mpidrs(hw.mpidrs)+'，正在回读本机 ESP')
+            log('已读取 ADB 实时核心表 '+format_mpidrs(hw.mpidrs)+'，正在回读本机 ESP')
             android.dump(android.part('esp',g.esp,idle=True),0,g.esp.blocks,path)
             check_cores(path,hw)
             with espfs.volume(path) as vol:
@@ -135,11 +135,12 @@ def maintain(serial=None, *, apply=False, source=None, backup=None, confirm=None
                 verify_data(header,seed,g.mac,reserve,g.mac,reserve)
             before = digest(path)
             if source:
-                require(digest(Path(source))==before,'指定副本与 Android 读取的 ESP 不一致')
+                require(digest(Path(source))==before,'指定副本与 ADB 读取的 ESP 不一致')
             require(android.hardware()==hw and android.snapshot().writes()==g.writes(),
-                    '切换模式前 Android 设备或 GPT 已变化')
+                    '切换模式前设备或 GPT 已变化')
+            android.unlocked()
             binding = (serial,hw,(g.user.size,g.mac.size,g.esp.size),before)
-        require(confirm and confirm('已从 Android 核对本机核心表和 ESP。请手动进入同一台平板的 '
+        require(confirm and confirm('已通过 ADB 核对本机核心表和 ESP。请手动进入同一台平板的 '
                                     'Bootloader Fastboot，进入后再输入序列号继续预检。此步不会写入。',serial),
                 '已取消切换，未写设备')
         return update(Fastboot(serial),source=path,binding=binding,apply=True,confirm=confirm,log=log,**kwargs)
@@ -180,7 +181,7 @@ def recent_source(folder,serial_hash,expected,timestamp,history=None):
             when,checksum = other.get('timestamp') or other.get('time'),other.get('sha256')
         # Earlier releases used local wall time under "time" without an offset.
         require(when and (checksum==expected or datetime.fromisoformat(when).astimezone()<stamp),
-                '发现同机更新的 ESP 写入记录，请选择最后一次写入后的底稿和回执，或从 Android 重新读取。'+str(path.parent))
+                '发现同机更新的 ESP 写入记录，请选择最后一次写入后的底稿和回执，或从 ADB 重新读取。'+str(path.parent))
 
 
 def receipt(folder,source,serial,state,history=None):
@@ -227,7 +228,7 @@ def update(device, *, source=None, backup=None, kernel=False, kernel_only=False,
     """On devices without fetch, never infer live contents or claim a successful readback."""
     serial = device.serial
     require(not apply or (binding and binding[0]==serial and source),
-            '请在 Android 中启动 Fastboot 维护，未检测到实时核心表，禁止刷机')
+            '请从 Android root 或 TWRP 启动 Fastboot 维护，未检测到实时核心表，禁止刷机')
     base = Path(backup_base)
     require(SERIAL.fullmatch(serial) and not jobs.pending(serial,base),
             '存在未完成的安装或维护任务，请先完成该任务')
@@ -236,7 +237,7 @@ def update(device, *, source=None, backup=None, kernel=False, kernel_only=False,
         size = state['partition-size:esp']
         if apply:
             require(tuple(state[k] for k in SIZES)==binding[2] and digest(Path(source))==binding[3],
-                    'Fastboot 与 Android 的分区容量或底稿不一致')
+                    'Fastboot 与 ADB 的分区容量或底稿不一致')
         require(shutil.disk_usage(tmp).free>=3*size+64*MIB, '电脑剩余空间不足，需要保留原件和回读副本')
         folder = Path(tmp)/'prepared'
         folder.mkdir()
@@ -252,8 +253,8 @@ def update(device, *, source=None, backup=None, kernel=False, kernel_only=False,
         elif apply:
             before = binding[3]
             shutil.copyfile(source,saved)
-            require(digest(saved)==before,'Android ESP 临时副本已变化')
-            log('当前 Fastboot 不支持回读，使用刚才在 Android 读取并校验的同机原件')
+            require(digest(saved)==before,'ADB ESP 临时副本已变化')
+            log('当前 Fastboot 不支持回读，使用刚才在 ADB 读取并校验的同机原件')
         else:
             path,before = receipt(backup,source,serial,state,base/serial)
             shutil.copyfile(path,saved)
@@ -279,7 +280,7 @@ def update(device, *, source=None, backup=None, kernel=False, kernel_only=False,
             log('只读预检完成，未写设备')
             return result
         check_cores(image,binding[1])
-        note = '已回读当前分区。' if live else 'Fastboot 不支持回读。确认自本次 Android 检测以来未改动 ESP。'
+        note = '已回读当前分区。' if live else 'Fastboot 不支持回读。确认自本次 ADB 检测以来未改动 ESP。'
         message = f'仅更新本机 {size/MIB:.0f} MiB 的 esp 分区。保持 A 槽，不重启。\n更新文件  {names}\n{note}\n目标 SHA-256\n'+result['sha256']
         require(confirm and confirm(message,serial), '已取消，未写设备')
         require(device.probe()==state and digest(saved)==before, '确认期间设备或备份发生变化')
@@ -287,7 +288,7 @@ def update(device, *, source=None, backup=None, kernel=False, kernel_only=False,
             require(device.fetch(read,size) and digest(read)==before, '确认期间 ESP 发生变化')
             read.unlink()
         else:
-            require(digest(Path(source))==binding[3], '确认期间 Android ESP 底稿变化')
+            require(digest(Path(source))==binding[3], '确认期间 ADB ESP 底稿变化')
         now = datetime.now(timezone.utc)
         dest = base/serial/('fastboot-'+now.strftime('%Y%m%d-%H%M%S-%f'))
         dest.parent.mkdir(parents=True,exist_ok=True)

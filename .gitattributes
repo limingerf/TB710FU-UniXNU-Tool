@@ -10,3 +10,4 @@
 .gitignore text eol=lf
 .gitattributes text eol=lf
 /tests/*.cpp text eol=lf
+/tools/reproduce_twrp.py text eol=lf

@@ -90,7 +90,7 @@ class TransportGuards(unittest.TestCase):
 
     def test_slot_must_be_unambiguous(self):
         d = object.__new__(transport.Device)
-        props = {'getprop ro.product.model':'Lenovo TB710FU', 'getprop ro.product.device':'TB710FU',
+        props = {transport.LOCK_QUERY:'BEGIN\n0\nunlocked\norange\nEND','getprop ro.product.model':'Lenovo TB710FU', 'getprop ro.product.device':'TB710FU',
                  'id -u':'0','getprop sys.boot_completed':'1','getprop ro.bootmode':'unknown',
                  'bootctl get-current-slot 2>/dev/null || true':'1',
                  'getprop ro.boot.slot_suffix':'_a'}
@@ -122,6 +122,7 @@ class TransportGuards(unittest.TestCase):
     def test_private_data_page_uses_binary_stdin(self):
         d = object.__new__(transport.Device)
         d.adb = ('adb','-s','TEST0001')
+        d._plain = lambda cmd:'BEGIN\n0\nunlocked\norange\nEND'
         d.part = lambda *args,**kw: '/dev/block/sda15'
         page = bytes(range(256))*16
         g = table().propose(32,'rebuild').after

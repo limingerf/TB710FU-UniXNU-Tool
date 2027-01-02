@@ -50,6 +50,7 @@ def simulate(tmp, opt):
         g = offline_gpt(opt.gpt) if opt.gpt else table(count=128, extra={4:('persist',904,9095,LINUX)})
     hw = HardwareInfo(8 if migration else 12,'QA',ids,disabled_for_mpidrs(ids),'simulated')
     d = Disk(tmp/'drive',hw,g,stock_zip=opt.stock_zip)
+    d.twrp = opt.twrp
     backups = tmp/'backups'
     inputs = dict(log=log,confirm=lambda _:True,backup_base=backups)
     resume = Options(action='resume',dry_run=False)
@@ -108,7 +109,7 @@ def simulate(tmp, opt):
         assert d.trace.count('format')==d.trace.count('edl')==1 and 'unixnu' in d.written
         assert d.erased=={g.user.first,g.parts['metadata'].first}
         assert d.hash_blocks(d.part('unixnu'),0,ROOT_BYTES//BLOCK)==ROOT_SHA
-    assert d.trace[-1]=='boot_a-0' and state['phase']=='done'
+    assert d.trace[-1]=='boot_a-0' and state['phase']=='done' and state['twrp']==opt.twrp
     assert not jobs.pending(d.serial,backups)
     with espfs.volume(d.part('esp')) as vol:
         firmware.complete_existing(vol,hw,firmware.Firmware.load(hw.ram_gib))
@@ -118,13 +119,15 @@ def simulate(tmp, opt):
             assert not has_charger
         if opt.require_charger:
             assert has_charger
-    evidence = dict(test=opt.test, ram_gib=hw.ram_gib, root_sha256=ROOT_SHA,root_chunks=d.chunk_count,
+    evidence = dict(test=opt.test, twrp=state['twrp'],ram_gib=hw.ram_gib, root_sha256=ROOT_SHA,root_chunks=d.chunk_count,
                     esp_files=len(state['esp']['files']), android_sha256=state['android_sha256'],
                     version=state['android_version'],charging=has_charger,slot='a',format_calls=d.trace.count('format'),
                     writes=sorted(d.written), gpt_writes=sum(x.startswith('gpt-') for x in d.trace),
                     esp_mib=d.g.esp.size//MIB, reserve_mib=state['options']['reserve'], physical_device=False)
     if not migration:
         evidence['opd'] = 'custom user + PIN, resume after bitmap, verified pages, transient file removed'
+    # The single-slot UEFI now occupies boot_a. Simulate future maintenance via Android root.
+    d.twrp = False
     d.trace.clear()
     s = run_action(d,Options(action='update-uefi',dry_run=False),**inputs)
     assert s['phase']=='done' and not d.trace
@@ -168,6 +171,7 @@ if __name__=='__main__':
     parser.add_argument('--avb-key',type=Path)
     parser.add_argument('--gpt',type=Path)
     parser.add_argument('--work',type=Path)
+    parser.add_argument('--twrp',action='store_true')
     parser.add_argument('--previous',type=Path)
     parser.add_argument('--no-charger',action='store_true')
     parser.add_argument('--require-charger',action='store_true')

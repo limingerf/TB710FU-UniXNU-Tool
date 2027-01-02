@@ -120,7 +120,7 @@ class Disk(Offline):
         self.event('edl')
         yield VirtualPort(self,plan)
 
-    def wait_android(self,expected,log,*,reset=False):
+    def wait_return(self,expected,log,*,reset=False):
         assert reset and self.g.writes()==expected.writes()
         self.event('authorized')
         return self

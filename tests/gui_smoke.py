@@ -20,10 +20,17 @@ def smoke():
         app._set_busy(True)
         assert app.apply_btn.cget('state')=='disabled'
         app._set_busy(False)
-        if key not in ('patch-esp','resume','fastboot-esp'):
+        if key not in ('patch-esp','resume','fastboot-esp','twrp-install'):
             assert app.apply_btn.cget('state')=='disabled'
         assert app._options().action==key
         window.update_idletasks()
+    app._pick('twrp-install')
+    assert app.from_android.get() and app.apply_btn.cget('text')=='准备安装 TWRP'
+    assert app.dry_btn.cget('state')=='normal' and app.channel.get()=='Android root'
+    app.connected = ('TEST0001',[],12,())
+    app.channel.set('TWRP')
+    app._change_channel()
+    assert app.connected is None and app.channel.get()=='TWRP'
     app._pick('install')
     app.mode.set(desktop.MODES['rebuild'])
     app.gib.set('96')

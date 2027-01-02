@@ -99,7 +99,7 @@ class RebuildTests(unittest.TestCase):
             cmd.assert_not_called()
 
     def test_connect_binds_programmer_to_one_new_9008_port(self):
-        device = SimpleNamespace(adb=('adb','-s','TEST0001'),hardware=lambda:HW,
+        device = SimpleNamespace(adb=('adb','-s','TEST0001'),hardware=lambda:HW,verify=lambda:None,
                                  snapshot=lambda:self.plan.before)
         def fake_copy(src,dest):
             dest.write_bytes(b'test file')
